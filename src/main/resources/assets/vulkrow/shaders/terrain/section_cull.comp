@@ -1,0 +1,362 @@
+#version 450
+// Vulkrow: GPU culling of terrain SECTION RECORDS (dev.elemore.vulkrow.cull.SectionCull documents the frame flow).
+// Every record owns one draw command per layer (VkDrawIndexedIndirectCommand). Slice 3: one WORKGROUP per SEGMENT (a run of
+// <= SEG records the caller draws with one vkCmdDrawIndexedIndirectCount per layer; segment s = rec[capacity + s] = first,
+// count): each thread judges PER consecutive records, a workgroup prefix sum compacts the kept commands of every layer to the
+// segment's own range in record order (stable: the CPU order, so the image equals drawing every command except at EXACT depth
+// ties between a pass-1 and a pass-2 record; watertight terrain has none) and thread 255 writes the segment's draw count
+// (the same for every layer: the verdict is per record). F_TAIL (devices without drawIndirectCount): the tail of the
+// segment's range gets zero commands, so a fixed-count draw of the whole segment is the same draw.
+// Variants by define:
+//   PASS1   facing, frustum (4 side planes through the eye, pixel margin), screen size, then Hi-Z against the PREVIOUS
+//           frame's pyramid with that frame's MVP (box shifted by camera now - camera then). A record culled only by that
+//           old pyramid is FLAGGED, not dropped: the retest decides. Slice 4: the horizon (after screen size, before Hi-Z;
+//           the CPU-built table of binding 7, HorizonTable) and SHADOW views (F_ORTHO: the legacy light-box test only).
+//   PASS2   the flagged records against THIS frame's pyramid (built from the pass-1 draws) with this frame's MVP.
+// Conservative rule (no pop): a record is left out of a frame only when a test against THIS frame's view (facing, frustum,
+// screen size) or THIS frame's depth proves no sample of it can be visible. The previous pyramid only chooses who waits for
+// the retest, so a camera cut, a teleport or a stale pyramid costs time, never pixels. Every test keeps a record when in
+// doubt (camera plane crossing, no pixel centre, no pyramid level small enough, a rectangle leaving the old screen).
+// SectionCullRef (CPU, double) mirrors this file.
+// Verdicts (vis[]): 0 frustum-culled, 1 drawn by pass 1, 2 flagged (waits for pass 2), 3 drawn by pass 2, 4 Hi-Z culled,
+// 5 empty record, 6 facing-culled, 7 screen-size-culled, 8 horizon-culled (slice 4). Stats: 0 candidates, 1 frustum culled,
+// 2 drawn pass 1, 3 flagged, 4 drawn pass 2, 5 Hi-Z culled, 6 facing culled, 7 (host: "slot recorded", never written here),
+// 8 screen culled, 9 horizon culled.
+
+#define F_PREV 1u      // pass 1 may test the previous pyramid
+#define F_REVERSED 2u  // reversed-Z depth: farthest = MIN, nearer = larger
+#define F_HIZ 4u       // Hi-Z technique on
+#define F_FRUSTUM 8u   // frustum technique on
+#define F_CENTER 16u   // TEST MUTATION ONLY (sectionCullReplay -Psc.mutate=center): frustum on the box centre, not the box
+#define F_NOPYR 32u    // this frame's Hi-Z build was refused: pass 2 draws every flagged record
+#define F_NOKEEP 64u   // TEST MUTATION ONLY (sectionCullReplay -Psc.mutate=keep): KEEP records are tested like the others
+#define F_BOXRAW 128u  // TEST MUTATION ONLY (sectionCullReplay -Psc.mutate=boxraw): the box fields read without their offsets
+#define F_SCREEN 256u  // slice 3: screen-size technique on
+#define F_FACING 512u  // slice 3: facing technique on (the caller's pipeline culls back faces)
+#define F_TAIL 1024u   // slice 3: zero commands after each segment's count (fixed-count draws)
+#define F_M_ORDER 2048u   // TEST MUTATION ONLY (-Psc.mutate=order): a segment's kept commands written in reverse order
+#define F_M_COUNT 4096u   // TEST MUTATION ONLY (-Psc.mutate=count): a segment's count one short
+#define F_M_FACING 8192u  // TEST MUTATION ONLY (-Psc.mutate=facing): the facing test's sides swapped
+#define F_M_SCREEN 16384u // TEST MUTATION ONLY (-Psc.mutate=screen): the screen rectangle shrunk by 0.75 px per side
+#define F_HORIZON 32768u   // slice 4: horizon technique on (binding 7 holds this frame's table)
+#define F_ORTHO 65536u     // slice 4: a SHADOW view: frustum = the light box (x, y -1..1, z 0..1) on the legacy box arithmetic, nothing else
+#define F_M_HORIZON 131072u // TEST MUTATION ONLY (-Psc.mutate=horizon): the horizon ignores the occluder's upper elevation
+#define F_M_ORTHO 262144u   // TEST MUTATION ONLY (-Pshc.mutate=ortho): the light-box test on the box centre (no extent)
+
+#define SEG 2048u
+#define PER 8u
+#define STATS 10
+// horizon table (HorizonTable / TerrainCull's layout): [ring][bin] = occluder elevation key (qHigh << 16 | 65535 - qLow), ring r
+// holding the best interval of every occluder column whose far horizontal distance is <= (r + 1) * RING_BLOCKS
+#define BINS 512
+#define RINGS 20
+#define RING_BLOCKS 16.0
+#define PI 3.14159265358979
+#define BIN_W (2.0 * PI / float(BINS))
+layout(local_size_x = 256) in;
+
+layout(std140, binding = 0) uniform Params {
+    mat4 mvp;          // this frame's terrain MVP (camera-relative positions)
+    mat4 prevMvp;      // the MVP of the frame whose depth the pyramid holds
+    vec4 prevShift;    // xyz: camera now - camera then (blocks)
+    vec4 camFrac;      // xyz: camera - camera section * 16
+    ivec4 camSec;      // xyz: camera section
+    vec4 viewport;     // x, y, width, height of the depth image's viewport (pixels)
+    uvec4 hz;          // x, y: pyramid level-0 size, z: levels, w: F_* flags
+    vec4 hzInfo;       // x, y: depth image size (pixels), z: absolute depth slack, w: pixel margin (Hi-Z rectangle)
+    vec4 extra;        // x: relative depth slack (reversed float depth), y: box margin (blocks, BOX_PAD + pack margin), z: frustum pixel margin,
+                       //    w: SHADOW views (F_ORTHO): the displacement margin of the legacy box arithmetic (blocks)
+    uvec4 counts;      // x: records, y: layers, z: command capacity per layer (records), w: segments
+};
+
+// section x, y (bits 0-23, signed) | facing code << 24 (0 none, 1..6 = QuadFacing + 1), z, packed box (SectionRecords: CullBounds
+// bits, 30 EMPTY, 31 KEEP); then from index counts.z on the segment table (first, count, 0, 0)
+layout(std430, binding = 1) readonly buffer Records { ivec4 rec[]; };
+layout(std430, binding = 2) readonly buffer CmdIn { uint cin[]; };      // [layer][record] x 5 uints
+layout(std430, binding = 3) writeonly buffer CmdOut { uint cout[]; };   // this pass's commands, same layout, then one count per segment
+layout(std430, binding = 4) buffer Vis { uint vis[]; };                 // per record verdict
+layout(std430, binding = 5) buffer Stats { uint stats[]; };
+layout(binding = 6) uniform sampler2D hiz;                              // HiZPyramid, texelFetch only
+layout(std430, binding = 7) readonly buffer Horizon { uint horizon[]; }; // slice 4: read only under F_HORIZON
+
+void box(ivec4 r, out vec3 lo, out vec3 hi) {
+    uint b = uint(r.w);
+    ivec3 l = ivec3(int(b & 31u), int((b >> 5) & 31u), int((b >> 10) & 31u)) - 8;          // CullBounds: lo + 8
+    ivec3 h = ivec3(int((b >> 15) & 31u), int((b >> 20) & 31u), int((b >> 25) & 31u)) - 7; // hi + 7
+    if ((hz.w & F_BOXRAW) != 0u) { l += 8; h += 7; }
+    ivec3 base = (ivec3(r.x, bitfieldExtract(r.y, 0, 24), r.z) - camSec.xyz) * 16; // integer first: the same float for a corner shared by two records
+    lo = vec3(base + l) - camFrac.xyz - vec3(extra.y);
+    hi = vec3(base + h) - camFrac.xyz + vec3(extra.y);
+}
+
+bool outsideFrustum(vec3 lo, vec3 hi) {
+    // left, right, bottom, top planes (w +- x >= 0, w +- y >= 0) widened by the pixel margin: x' = x / (1 + 2m / width)
+    vec2 k = vec2(1.0) + 2.0 * extra.z / max(viewport.zw, vec2(1.0));
+    if ((hz.w & F_CENTER) != 0u) { lo = hi = 0.5 * (lo + hi); }
+    for (int i = 0; i < 4; i++) {
+        int r = i >> 1;
+        float sgn = ((i & 1) == 0 ? 1.0 : -1.0) / k[r];
+        vec4 pl = vec4(mvp[0][3], mvp[1][3], mvp[2][3], mvp[3][3]) + sgn * vec4(mvp[0][r], mvp[1][r], mvp[2][r], mvp[3][r]);
+        vec3 pv = vec3(pl.x > 0.0 ? hi.x : lo.x, pl.y > 0.0 ? hi.y : lo.y, pl.z > 0.0 ? hi.z : lo.z);
+        if (dot(pl.xyz, pv) + pl.w < 0.0) return true;
+    }
+    return false;
+}
+
+// hidden behind the pyramid's depth? (terrain_cull.comp hizOccluded, slack: absolute + relative * |zn|)
+bool hizOccluded(vec3 lo, vec3 hi, mat4 m, vec3 shift, bool needInside) {
+    bool rev = (hz.w & F_REVERSED) != 0u;
+    lo += shift;
+    hi += shift;
+    vec2 mn = vec2(1e30), mx = vec2(-1e30);
+    float zn = rev ? -1e30 : 1e30;
+    for (int k = 0; k < 8; k++) {
+        vec3 p = vec3((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y, (k & 4) != 0 ? hi.z : lo.z);
+        vec4 c = m * vec4(p, 1.0);
+        if (c.w <= 1e-3) return false;
+        vec3 n = c.xyz / c.w;
+        vec2 s = viewport.xy + (n.xy * 0.5 + 0.5) * viewport.zw;
+        mn = min(mn, s);
+        mx = max(mx, s);
+        zn = rev ? max(zn, n.z) : min(zn, n.z);
+    }
+    if (rev ? zn >= 1.0 : zn <= 0.0) return false; // reaches in front of the near plane
+    mn = clamp(mn, vec2(-1e6), vec2(1e6));
+    mx = clamp(mx, vec2(-1e6), vec2(1e6));
+    ivec2 size = ivec2(hzInfo.xy);
+    ivec2 p0 = ivec2(ceil(mn - 0.5 - hzInfo.w)), p1 = ivec2(floor(mx - 0.5 + hzInfo.w));
+    if (needInside && (p0.x < 0 || p0.y < 0 || p1.x >= size.x || p1.y >= size.y)) return false;
+    p0 = max(p0, ivec2(0));
+    p1 = min(p1, size - 1);
+    if (p0.x > p1.x || p0.y > p1.y) return false;
+    int levels = min(int(hz.z), 16), L = 0; // a garbage level count never loops
+    while (L < levels && ((p1.x >> (L + 1)) - (p0.x >> (L + 1)) > 1 || (p1.y >> (L + 1)) - (p0.y >> (L + 1)) > 1)) L++;
+    if (L >= levels) return false;
+    ivec2 lsz = max(ivec2(1), ivec2(hz.x, hz.y) >> L);
+    ivec2 t0 = min(p0 >> (L + 1), lsz - 1), t1 = min(p1 >> (L + 1), lsz - 1);
+    float far = rev ? 1e30 : -1e30;
+    for (int y = t0.y; y <= t1.y; y++)
+        for (int x = t0.x; x <= t1.x; x++) {
+            float d = texelFetch(hiz, ivec2(x, y), L).r;
+            far = rev ? min(far, d) : max(far, d);
+        }
+    float slack = hzInfo.z + extra.x * abs(zn);
+    return rev ? zn + slack < far : zn - slack > far;
+}
+
+// slice 4, SHADOW views: the legacy shadow cull's box arithmetic (terrain_cull.comp cmdBox: frame origin relative to the camera
+// + the section offset x 16, + the CullBounds corner, -+ 1/16), so a SHADOW view's verdict is bit-identical to the legacy one.
+// The view's camera is set to the frame origin (camSec = origin section, camFrac = camera - origin x 16: -camFrac = originRel).
+// A KEEP record (CullBounds absent / overflow) gets the compressed format's whole range -12..20, as the legacy cmdBox.
+void boxLegacy(ivec4 r, out vec3 lo, out vec3 hi) {
+    uint b = uint(r.w);
+    ivec3 l = ivec3(int(b & 31u), int((b >> 5) & 31u), int((b >> 10) & 31u)) - 8;
+    ivec3 h = ivec3(int((b >> 15) & 31u), int((b >> 20) & 31u), int((b >> 25) & 31u)) - 7;
+    if ((b & (1u << 31)) != 0u) { l = ivec3(-12); h = ivec3(20); }
+    vec3 sec = -camFrac.xyz + vec3(ivec3(r.x, bitfieldExtract(r.y, 0, 24), r.z) - camSec.xyz) * 16.0;
+    lo = sec + vec3(l) - 0.0625 - extra.w;
+    hi = sec + vec3(h) + 0.0625 + extra.w;
+}
+
+// slice 4: the box lies wholly outside the orthographic light box of mvp (x, y in -1..1, z in 0..1): terrain_cull.comp orthoOutside
+bool orthoOutside(vec3 lo, vec3 hi) {
+    vec3 c = 0.5 * (lo + hi), e = 0.5 * (hi - lo);
+    if ((hz.w & F_M_ORTHO) != 0u) e = vec3(0.0);
+    for (int r = 0; r < 3; r++) {
+        vec3 row = vec3(mvp[0][r], mvp[1][r], mvp[2][r]);
+        float cc = dot(row, c) + mvp[3][r], ee = dot(abs(row), e);
+        float lb = r == 2 ? 0.0 : -1.0;
+        if (cc + ee < lb || cc - ee > 1.0) return true;
+    }
+    return false;
+}
+
+int floorModI(int a, int b) { int m = a % b; return m < 0 ? m + b : m; }
+
+float wrapPi(float a) {
+    if (a > PI) a -= 2.0 * PI;
+    if (a < -PI) a += 2.0 * PI;
+    return a;
+}
+
+// azimuth span [a0, a1] (radians, a1 - a0 < PI) of an axis-aligned footprint that does not contain the camera
+vec2 azimuthSpan(float x0, float x1, float z0, float z1) {
+    float ac = atan(0.5 * (z0 + z1), 0.5 * (x0 + x1));
+    float d0 = wrapPi(atan(z0, x0) - ac), d1 = wrapPi(atan(z0, x1) - ac), d2 = wrapPi(atan(z1, x0) - ac), d3 = wrapPi(atan(z1, x1) - ac);
+    return vec2(ac + min(min(d0, d1), min(d2, d3)), ac + max(max(d0, d1), max(d2, d3)));
+}
+
+// slice 4: terrain_cull.comp horizonHidden on this frame's CPU-built table (HorizonTable.build; SectionCullRef.horizonHidden
+// mirrors it): every azimuth bin the box can reach holds an occluder interval, nearer than the box, that contains the box's
+// whole elevation range. Keeps the box when it is above / below the camera, nearer than two rings, or spans 64+ bins.
+bool horizonHidden(vec3 lo, vec3 hi) {
+    if (lo.x <= 0.0 && hi.x >= 0.0 && lo.z <= 0.0 && hi.z >= 0.0) return false;
+    float nx = lo.x > 0.0 ? lo.x : (hi.x < 0.0 ? -hi.x : 0.0), nz = lo.z > 0.0 ? lo.z : (hi.z < 0.0 ? -hi.z : 0.0);
+    float dmin = length(vec2(nx, nz)), dmax = length(vec2(max(abs(lo.x), abs(hi.x)), max(abs(lo.z), abs(hi.z))));
+    int ring = int(floor(dmin / RING_BLOCKS)) - 1; // every occluder with df <= (ring + 1) * 16 <= dmin
+    if (ring < 0) return false;
+    ring = min(ring, RINGS - 1);
+    float aMax = atan(hi.y, hi.y >= 0.0 ? dmin : dmax), aMin = atan(lo.y, lo.y >= 0.0 ? dmax : dmin);
+    float qMax = ceil((aMax / PI + 0.5) * 65535.0) + 1.0, qMin = floor((aMin / PI + 0.5) * 65535.0) - 1.0;
+    vec2 span = azimuthSpan(lo.x, hi.x, lo.z, hi.z);
+    int b0 = int(floor((span.x - 1e-3) / BIN_W)), b1 = int(floor((span.y + 1e-3) / BIN_W));
+    if (b1 - b0 >= 64) return false;
+    for (int b = b0; b <= b1; b++) {
+        uint key = horizon[ring * BINS + floorModI(b, BINS)];
+        float qH = float(key >> 16), qL = float(65535u - (key & 0xFFFFu));
+        if ((hz.w & F_M_HORIZON) != 0u) qH = 65535.0;
+        if (!(qMin >= qL && qMax <= qH)) return false;
+    }
+    return true;
+}
+
+// slice 3: front faces of a facing bucket lie in planes inside the box; facing f (QuadFacing: 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z)
+// is front-facing only from the + (resp. -) side of its plane. Camera-relative box: the camera is the origin. TerrainCull's rule.
+bool facingCulled(vec3 lo, vec3 hi, uint f) {
+    bool keep = f == 0u ? lo.x <= 0.0 : f == 1u ? hi.x > 0.0 : f == 2u ? lo.y <= 0.0
+              : f == 3u ? hi.y > 0.0 : f == 4u ? lo.z <= 0.0 : hi.z > 0.0;
+    if ((hz.w & F_M_FACING) != 0u) keep = !keep;
+    return !keep;
+}
+
+// slice 3: the box's projected rectangle covers no pixel centre (k + 0.5) of the viewport: no sample of it can exist.
+// Margin 1/16 px (vertex snapping) + the view's pixel margin (jitter the MVP does not carry). TerrainCull.screenEmpty's rule.
+bool screenEmpty(vec3 lo, vec3 hi) {
+    vec2 mn = vec2(1e30), mx = vec2(-1e30);
+    for (int k = 0; k < 8; k++) {
+        vec3 p = vec3((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y, (k & 4) != 0 ? hi.z : lo.z);
+        vec4 c = mvp * vec4(p, 1.0);
+        if (c.w <= 1e-3) return false; // crosses the camera plane: no estimate
+        vec2 s = viewport.xy + (c.xy / c.w * 0.5 + 0.5) * viewport.zw;
+        mn = min(mn, s);
+        mx = max(mx, s);
+    }
+    float m = 0.0625 + extra.z;
+    if ((hz.w & F_M_SCREEN) != 0u) m = -0.75;
+    return floor(mx.x + m - 0.5) < ceil(mn.x - m - 0.5) || floor(mx.y + m - 0.5) < ceil(mn.y - m - 0.5);
+}
+
+shared uint sCount[256];
+shared uint sStat[STATS];
+
+void copyCmd(uint src, uint dst) {
+    uint layers = min(counts.y, 8u), cap = counts.z;
+    for (uint l = 0u; l < layers; l++) {
+        uint a = (l * cap + src) * 5u, b = (l * cap + dst) * 5u;
+        cout[b] = cin[a];
+        cout[b + 1u] = cin[a + 1u];
+        cout[b + 2u] = cin[a + 2u];
+        cout[b + 3u] = cin[a + 3u];
+        cout[b + 4u] = cin[a + 4u];
+    }
+}
+
+void zeroCmd(uint dst) {
+    uint layers = min(counts.y, 8u), cap = counts.z;
+    for (uint l = 0u; l < layers; l++) {
+        uint b = (l * cap + dst) * 5u;
+        for (uint q = 0u; q < 5u; q++) cout[b + q] = 0u;
+    }
+}
+
+// the segment's count slot in CmdOut: after the commands of every layer, aligned to 256 bytes (SectionCull.countOffset)
+uint countBase() {
+    return (min(counts.y, 8u) * counts.z * 5u + 63u) & ~63u;
+}
+
+// stable compaction of the segment's kept records (keep: bit j = record first + base + j) to [first, first + total)
+void compact(uint seg, uint first, uint base, uint n, uint keep) {
+    uint t = gl_LocalInvocationID.x;
+    uint c = uint(bitCount(keep));
+    sCount[t] = c;
+    barrier();
+    for (uint off = 1u; off < 256u; off <<= 1) {
+        uint v = t >= off ? sCount[t - off] : 0u;
+        barrier();
+        sCount[t] += v;
+        barrier();
+    }
+    uint incl = sCount[t], total = sCount[255];
+    uint o = incl - c;
+    for (uint j = 0u; j < PER; j++) {
+        if ((keep >> j & 1u) != 0u) {
+            uint dst = (hz.w & F_M_ORDER) != 0u ? total - 1u - o : o;
+            copyCmd(first + base + j, first + dst);
+            o++;
+        }
+    }
+    if ((hz.w & F_TAIL) != 0u)
+        for (uint j = 0u; j < PER; j++) {
+            uint k = base + j;
+            if (k >= total && k < n) zeroCmd(first + k);
+        }
+    if (t == 255u) cout[countBase() + seg] = (hz.w & F_M_COUNT) != 0u && total > 0u ? total - 1u : total;
+}
+
+#ifdef PASS1
+uint judge(uint i) {
+    ivec4 r = rec[i];
+    if ((uint(r.w) & (1u << 30)) != 0u) return 5u;
+    atomicAdd(sStat[0], 1u);
+    uint v;
+    if ((hz.w & F_ORTHO) != 0u) { // slice 4: a SHADOW view (light box only; KEEP = the whole format range, as legacy)
+        vec3 lo, hi;
+        boxLegacy(r, lo, hi);
+        v = (hz.w & F_FRUSTUM) != 0u && orthoOutside(lo, hi) ? 0u : 1u;
+    } else if ((uint(r.w) & (1u << 31)) != 0u && (hz.w & F_NOKEEP) == 0u) { // KEEP: no usable box (CullBounds absent / overflow), never culled
+        v = 1u;
+    } else {
+        vec3 lo, hi;
+        box(r, lo, hi);
+        uint fc = bitfieldExtract(uint(r.y), 24, 4);
+        if ((hz.w & F_FACING) != 0u && fc >= 1u && fc <= 6u && facingCulled(lo, hi, fc - 1u)) v = 6u;
+        else if ((hz.w & F_FRUSTUM) != 0u && outsideFrustum(lo, hi)) v = 0u;
+        else if ((hz.w & F_SCREEN) != 0u && screenEmpty(lo, hi)) v = 7u;
+        else if ((hz.w & F_HORIZON) != 0u && horizonHidden(lo, hi)) v = 8u;
+        else if ((hz.w & (F_HIZ | F_PREV)) == (F_HIZ | F_PREV) && hizOccluded(lo, hi, prevMvp, prevShift.xyz, true)) v = 2u;
+        else v = 1u;
+    }
+    atomicAdd(sStat[v == 0u ? 1 : v == 1u ? 2 : v == 2u ? 3 : v == 6u ? 6 : v == 8u ? 9 : 8], 1u);
+    return v;
+}
+#endif
+
+#ifdef PASS2
+uint judge(uint i) {
+    uint v = vis[i];
+    if (v != 2u) return v;
+    vec3 lo, hi;
+    box(rec[i], lo, hi);
+    bool draw = (hz.w & F_NOPYR) != 0u || !hizOccluded(lo, hi, mvp, vec3(0.0), false);
+    atomicAdd(sStat[draw ? 4 : 5], 1u);
+    return draw ? 3u : 4u;
+}
+#endif
+
+void main() {
+    uint seg = gl_WorkGroupID.x;
+    if (seg >= counts.w) return; // the whole workgroup (no barrier reached)
+    uint t = gl_LocalInvocationID.x;
+    ivec4 sg = rec[counts.z + seg];
+    uint first = uint(sg.x), n = min(uint(sg.y), SEG); // rule: a CPU-written count never drives more than one segment
+    n = first >= counts.x ? 0u : min(n, counts.x - first);
+    if (t < uint(STATS)) sStat[t] = 0u;
+    barrier();
+    uint base = t * PER, keep = 0u;
+#ifdef PASS1
+    uint want = 1u;
+#else
+    uint want = 3u;
+#endif
+    for (uint j = 0u; j < PER; j++) {
+        uint k = base + j;
+        if (k < n) {
+            uint v = judge(first + k);
+            vis[first + k] = v;
+            if (v == want) keep |= 1u << j;
+        }
+    }
+    compact(seg, first, base, n, keep);
+    barrier();
+    if (t < uint(STATS) && t != 7u && sStat[t] != 0u) atomicAdd(stats[t], sStat[t]);
+}

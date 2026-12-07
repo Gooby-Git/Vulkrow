@@ -1,0 +1,34 @@
+#version 450
+// (wiring v1), main graph pass "nort.encode": the world light light.resolve wrote (world.hdr, scene-referred H
+// units, a = 1 where the G-buffer or a water surface covers the pixel) back to the display-referred RGBA8 the scene colour
+// still is, premultiplied for nort.composite (ONE, ONE_MINUS_SRC_ALPHA over scene.color):
+//   display = pow(1 - exp(-H), 1 / 2.2)   (inverse of post_grade's decode: lin = x^2.2, H = -ln(1 - lin))
+// Only where the graph owns the pixel: covered AND (nothing drew in front of the opaque terrain since its snapshot: the depth
+// after the translucent layer equals the depth after the opaque terrain; entities, glass, particles keep their colour) OR the
+// front translucent surface is water (light.resolve shaded the water over its floor). Everything else: (0, 0, 0, 0), the
+// composite leaves it. Depth is compared for equality only (both snapshots are copies of the same image): convention-free.
+// Inputs (WIDE binding): navW[0] world.hdr, navW[1] depth after the opaque terrain, navW[2] depth after the translucent layer;
+// navWU[0] translucent word (normal oct 8 + 8 | material id << 16), navWB[0] water material bitset (65536 bits).
+// Spec 0 WATER: 0 = no water test (navWU[0] / navWB[0] are stand-ins, never read). CPU twin nav.NortModel.
+#include "nav_wide.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int WATER = 1;
+layout(push_constant) uniform P {
+    ivec4 size; // render width, height
+} pc;
+
+bool waterWord(uint t) {
+    if (t == 0u) return false;
+    uint m = t >> 16;
+    return (navWB[0].w[m >> 5] & (1u << (m & 31u))) != 0u;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    vec4 h = texelFetch(navW[0], p, 0);
+    float d0 = texelFetch(navW[1], p, 0).r, d1 = texelFetch(navW[2], p, 0).r;
+    bool mine = h.a == 1.0 && (d1 == d0 || (WATER != 0 && waterWord(texelFetch(navWU[0], p, 0).r)));
+    vec3 disp = pow(vec3(1.0) - exp(-max(h.rgb, vec3(0.0))), vec3(1.0 / 2.2));
+    imageStore(navWOutU8[0], p, mine ? vec4(disp, 1.0) : vec4(0.0));
+}

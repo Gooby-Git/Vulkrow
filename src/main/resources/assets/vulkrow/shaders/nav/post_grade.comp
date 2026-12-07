@@ -1,0 +1,92 @@
+#version 450
+// compute post chain, pass 1 (render graph "post.toneGrade"): scene colour -> tone map + grade -> FP16 image.
+// Permutations are specialization constants: the driver folds the branches; nothing is recompiled when an
+// option changes, only a pipeline from the prewarmed cache is picked. Continuous values live in the push block.
+//   TONEMAP 0: identity (the forward picture is display-referred LDR today; default, Off-identical)
+//           1: display-space exposure / contrast / saturation (tone.xyz; Navidson's TM_* rows, look matched)
+//           2: the RT look's hue-preserving curve on scene-linear input (post.comp curve + exposure g[1].x + sRGB)
+//   GRADE   Navidson's NvElementGrade (post.comp grade(): identity outside the elemental regions)
+//   BLOOM composite BEFORE the tone map and grade: the bloom image (sampled 1, render-res pyramid level 0) by manual
+//           bilinear at this pixel, then in linear light 1 - (1 - L) exp(-s b) (the display shoulder 1 - exp(-x) inverted,
+//           the energy added, applied again: b = 0 is the identity, never above 1). nav.post.BloomModel.composite = CPU twin.
+#include "nav_bind.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int TONEMAP = 0;
+layout(constant_id = 1) const bool GRADE = false;
+layout(constant_id = 2) const bool BLOOM = false;
+// OUT_HDR writes scene-referred light for post.tone instead of a display picture: the scene decoded
+// (lin = x^2.2, H = -ln(1 - min(lin, 1 - 2^-9)): the inverse display shoulder) plus the bloom energy s b in the same space
+// (the old composite 1 - (1 - L) exp(-s b) is exactly T(H + s b)). TONEMAP / GRADE are post.tone's then. ToneModel.decode.
+layout(constant_id = 3) const bool OUT_HDR = false;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // bindless heap indices (sampled 0: scene; storage 0: out)
+    vec4 g0;      // post.comp grade vectors: element weights
+    vec4 g1;      //   x exposure, y saturation, z grade amount, w grade strength
+    vec4 g2;      //   tone curve a, d, hdrMax, midOut
+    vec4 tone;    // x exposure, y contrast, z saturation (TONEMAP 1)
+    ivec4 size;   // width, height, bloom image width, height
+    vec4 bloom;   // x strength s (0: no composite), y glow share g, z threshold T
+} pc;
+
+// A(lin) of bloom_source.frag (same soft knee, BloomModel.above / aboveRgb): the part of this pixel's light the
+// source handed to the glow with share g; s g A(lin) is taken back out here, so the glow moves light instead of adding it.
+vec3 glowShare(vec3 c) {
+    if (pc.bloom.y <= 0.0) return vec3(0.0);
+    vec3 e = pow(clamp(c, 0.0, 1.0), vec3(2.2));
+    float t = pc.bloom.z, k = clamp(min(t, abs(t - 1.0)), 0.0, 0.5), m = max(e.r, max(e.g, e.b)), a;
+    if (k <= 0.0) a = max(0.0, m - t);
+    else if (m <= t - k) a = 0.0;
+    else if (m < t + k) a = (m - t + k) * (m - t + k) / (4.0 * k);
+    else a = m - t;
+    return m > 0.0 ? e * (a / m) * clamp(pc.bloom.y, 0.0, 1.0) : vec3(0.0);
+}
+
+vec3 bloomAt(ivec2 p) {
+    vec2 f = (vec2(p) + 0.5) * vec2(pc.size.zw) / vec2(pc.size.xy) - 0.5;
+    ivec2 i = ivec2(floor(f));
+    vec2 w = f - vec2(i);
+    ivec2 hi = pc.size.zw - 1;
+    vec3 a = texelFetch(NAV_TEX(1), clamp(i, ivec2(0), hi), 0).rgb;
+    vec3 b = texelFetch(NAV_TEX(1), clamp(i + ivec2(1, 0), ivec2(0), hi), 0).rgb;
+    vec3 c = texelFetch(NAV_TEX(1), clamp(i + ivec2(0, 1), ivec2(0), hi), 0).rgb;
+    vec3 d = texelFetch(NAV_TEX(1), clamp(i + ivec2(1, 1), ivec2(0), hi), 0).rgb;
+    return max(mix(mix(a, b, w.x), mix(c, d, w.x), w.y), vec3(0.0));
+}
+
+vec4 g[3];
+#include "rt/post.comp#functions"
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    g[0] = pc.g0;
+    g[1] = pc.g1;
+    g[2] = pc.g2;
+    vec4 s = texelFetch(NAV_TEX(0), p, 0);
+    vec3 c = s.rgb;
+    if (OUT_HDR) {
+        vec3 hdr = -log(1.0 - min(pow(clamp(c, 0.0, 1.0), vec3(2.2)), vec3(1.0 - 1.0 / 512.0)));
+        if (BLOOM && pc.bloom.x > 0.0) hdr = max(hdr + pc.bloom.x * (bloomAt(p) - glowShare(c)), vec3(0.0));
+        imageStore(NAV_OUT_F16(0), p, vec4(hdr, s.a));
+        return;
+    }
+    if (BLOOM && pc.bloom.x > 0.0) {
+        vec3 l = pow(clamp(c, 0.0, 1.0), vec3(2.2));
+        l = 1.0 - (1.0 - l) * exp(-pc.bloom.x * (bloomAt(p) - glowShare(c)));
+        c = pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.2));
+    }
+    if (TONEMAP == 1) {
+        c *= pc.tone.x;
+        c = (c - 0.5) * pc.tone.y + 0.5;
+        float l = luma(c);
+        c = clamp(mix(vec3(l), c, pc.tone.z), 0.0, 1.0);
+    } else if (TONEMAP == 2) {
+        c = curve(max(c, vec3(0.0)) * g[1].x);
+        float l = luma(c);
+        c = max(mix(vec3(l), c, g[1].y), vec3(0.0));
+        c = clamp(srgb(clamp(c, 0.0, 1.0)), 0.0, 1.0);
+    }
+    if (GRADE) c = grade(c, g[0], g[1].z, g[1].w);
+    imageStore(NAV_OUT_F16(0), p, vec4(c, s.a));
+}

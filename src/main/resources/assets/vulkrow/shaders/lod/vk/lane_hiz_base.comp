@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+// Copyright (C) 2026 the Vulkrow authors.
+#version 450
+// level 0 of the shared Hi-Z pyramid (SharedHiZ): texel p covers pixels [2p, 2p + 1] of the depth image and the
+// LAST texel of a row / column also every leftover pixel; it holds the FARTHEST view distance of them. A pixel's distance
+// is its nearest surface: the world depth through the depth contract (reversed: near / d, standard: near / (1 - d);
+// nothing drawn = +inf) and, in PRIVATE mode, the LOD's private reversed depth (lodNear / d).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D worldDepth;
+layout(set = 0, binding = 1) uniform sampler2D lodDepth;
+layout(std430, set = 0, binding = 2) writeonly buffer Pyramid { float hiz[]; };
+layout(push_constant) uniform PC {
+    ivec2 size;      // pixels
+    ivec2 dstSize;   // level 0
+    int worldReversed;
+    float worldNear;
+    int hasLod;
+    float lodNear;
+    float worldFar;  // 0 = infinite; else the GL window depth of a finite projection (PACK: the pack's own depth)
+} pc;
+
+#define INF uintBitsToFloat(0x7F800000u)
+
+float dist(ivec2 q) {
+    float d = texelFetch(worldDepth, q, 0).r;
+    float z;
+    if (pc.worldReversed != 0) z = d <= 0.0 ? INF : pc.worldNear / d;
+    else if (d >= 1.0) z = INF;
+    else if (pc.worldFar <= 0.0) z = pc.worldNear / (1.0 - d);
+    else { // GL: ndc = 2d - 1, view distance of a finite perspective (the old hiz_base formula)
+        float n = pc.worldNear, f = pc.worldFar, ndc = d * 2.0 - 1.0;
+        z = 2.0 * n * f / (f + n - ndc * (f - n));
+    }
+    if (pc.hasLod != 0) {
+        float l = texelFetch(lodDepth, q, 0).r;
+        if (l > 0.0) z = min(z, pc.lodNear / l);
+    }
+    return z;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.dstSize.x || p.y >= pc.dstSize.y) return;
+    ivec2 lo = 2 * p;
+    ivec2 hi = ivec2(p.x == pc.dstSize.x - 1 ? pc.size.x - 1 : min(lo.x + 1, pc.size.x - 1),
+                     p.y == pc.dstSize.y - 1 ? pc.size.y - 1 : min(lo.y + 1, pc.size.y - 1));
+    float far = 0.0;
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++) far = max(far, dist(ivec2(x, y)));
+    hiz[p.y * pc.dstSize.x + p.x] = far;
+}

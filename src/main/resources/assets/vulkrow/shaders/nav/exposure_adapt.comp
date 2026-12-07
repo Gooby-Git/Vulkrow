@@ -1,0 +1,50 @@
+#version 450
+// , render graph "exposure.adapt" (one 256-thread workgroup): sums the tile histograms, takes the mean
+// log2 luminance between the 50 % and 95 % quantiles, steers it toward the key with partial strength, clamps, and adapts
+// from last frame's exposure (exposure@prev, 1 x 1 history) with the frame dt (brightening slower than darkening).
+// Writes exposure = (EV incl. bias, target EV, trimmed mean log, 1). First frame after a build (pc.params.z = 0): snaps.
+// CPU twin: nav.post.ToneModel.trimmedMeanLog / targetEv / adapt.
+#include "nav_bind.glsl"
+#include "exposure_common.glsl"
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform P {
+    uvec4 idx;     // sampled 0: tiles, 1: exposure@prev; storage 0: exposure
+    vec4 params;   // x dt seconds, y bias EV, z 1 = exposure@prev holds a real frame
+    ivec4 size;    // x tile rows
+} pc;
+
+shared float c[EX_BINS];
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    float s = 0.0;
+    for (int r = 0; r < min(pc.size.x, 4096); r++) s += texelFetch(NAV_TEX(0), ivec2(int(i >> 2), r), 0)[int(i & 3u)];
+    c[i] = s * EX_TILE_SAMPLES;
+    barrier();
+    if (i != 0u) return;
+    float total = 0.0;
+    for (int b = 0; b < EX_BINS; b++) total += c[b];
+    float prev = texelFetch(NAV_TEX(1), ivec2(0), 0).x;
+    if (isnan(prev) || isinf(prev)) prev = pc.params.y;
+    bool valid = pc.params.z > 0.5;
+    float meanLog = 0.0, target = valid ? prev : pc.params.y;
+    if (total > 0.0) {
+        float lo = EX_LOW * total, hi = EX_HIGH * total, acc = 0.0, w = 0.0, sum = 0.0;
+        for (int b = 0; b < EX_BINS; b++) {
+            float a = acc, e = acc + c[b];
+            float take = max(0.0, min(e, hi) - max(a, lo));
+            w += take;
+            sum += take * exBinCentre(b);
+            acc = e;
+        }
+        meanLog = w > 0.0 ? sum / w : exBinCentre(0);
+        target = clamp(EX_STRENGTH * (EX_KEY_LOG - meanLog), EX_EV_MIN, EX_EV_MAX) + pc.params.y;
+    }
+    float ev = target;
+    if (valid) {
+        float tau = target > prev ? EX_TAU_UP : EX_TAU_DOWN;
+        ev = prev + (target - prev) * (1.0 - exp(-max(pc.params.x, 0.0) / tau));
+    }
+    imageStore(NAV_OUT_F16(0), ivec2(0), vec4(ev, target, meanLog, 1.0));
+}

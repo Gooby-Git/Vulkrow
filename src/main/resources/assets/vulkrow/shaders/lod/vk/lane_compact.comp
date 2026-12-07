@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+// Copyright (C) 2026 the Vulkrow authors.
+#version 450
+// cull.comp's region-sliced opaque lists (count per region in the header, REGION commands per region) -> ONE
+// contiguous list per pipeline in region order (front to back kept), drawn by a single vkCmdDrawIndexedIndirectCount.
+// Workgroup (r, k): region r of list k (0 early-Z, 1 discard). The LAST workgroup to finish (atomic ticket) writes the
+// totals and zeroes the region counters (and, with resetTrans, the water list's counter) for the next cull: no clear pass.
+layout(local_size_x = 256) in;
+struct Cmd { uint count, instances, firstIndex, baseVertex, baseInstance; };
+layout(std430, set = 0, binding = 0) coherent buffer SrcOpaque { uint srcOpaqueCount[REGIONS]; Cmd srcOpaque[]; };
+layout(std430, set = 0, binding = 1) coherent buffer SrcDiscard { uint srcDiscardCount[REGIONS]; Cmd srcDiscard[]; };
+// header: count, 3 spare; commands at byte 16 (transient memory: nothing in it survives a frame)
+layout(std430, set = 0, binding = 2) writeonly buffer DstEarly { uint earlyCount; uint e1, e2, e3; Cmd early[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer DstDiscard { uint discardCount; uint d1, d2, d3; Cmd discards[]; };
+// the water list's header (persistent, zero-filled at creation): count, and the workgroup ticket in its first spare word
+layout(std430, set = 0, binding = 4) coherent buffer Trans { uint transCount; uint ticket; uint t2, t3; };
+layout(push_constant) uniform PC {
+    uint regions;    // regions in use (levels drawn x BUCKETS)
+    uint region;     // commands per region (the rung's REGION)
+    uint resetTrans;
+} pc;
+
+shared uint sBase, sN, sTicket;
+
+uint countOf(uint k, uint r) { return min(k == 0u ? srcOpaqueCount[r] : srcDiscardCount[r], pc.region); }
+
+void main() {
+    uint r = gl_WorkGroupID.x, k = gl_WorkGroupID.y, t = gl_LocalInvocationIndex;
+    if (t == 0u) {
+        uint b = 0u;
+        for (uint i = 0u; i < r; i++) b += countOf(k, i);
+        sBase = b;
+        sN = countOf(k, r);
+    }
+    barrier();
+    uint base = sBase, n = sN;
+    for (uint i = t; i < n; i += 256u) {
+        if (k == 0u) early[base + i] = srcOpaque[r * pc.region + i];
+        else discards[base + i] = srcDiscard[r * pc.region + i];
+    }
+    memoryBarrierBuffer();
+    barrier();
+    if (t == 0u) sTicket = atomicAdd(ticket, 1u);
+    barrier();
+    if (sTicket != gl_NumWorkGroups.x * gl_NumWorkGroups.y - 1u) return;
+    // last workgroup: every other one has read its counters and copied its commands
+    memoryBarrierBuffer();
+    if (t == 0u) {
+        uint e = 0u, d = 0u;
+        for (uint i = 0u; i < pc.regions; i++) {
+            e += countOf(0u, i);
+            d += countOf(1u, i);
+        }
+        earlyCount = e;
+        discardCount = d;
+        ticket = 0u;
+        if (pc.resetTrans != 0u) transCount = 0u;
+    }
+    barrier();
+    for (uint i = t; i < REGIONS; i += 256u) {
+        srcOpaqueCount[i] = 0u;
+        srcDiscardCount[i] = 0u;
+    }
+}

@@ -1,0 +1,103 @@
+#version 450
+// one flood-fill step of the coloured light volume (CPU twin: nav.light.LightModel.stepVoxel, bit-exact).
+// level = max(emission, brightest neighbour - 16 max(1, light block)) (vanilla's rule). The hue follows the effective
+// level E (half levels: 2 x level + boost code - 8): only sources strictly brighter in E mix (energy weights LV_HUE_W, rounded
+// mean), then half of it is blended with the energy-weighted mean of every lit neighbour (soft pool edges, feedback gain 1/2);
+// the boost code stores E - 2 x level. See the comment in main. Fixed loops only (6 neighbours); every out-of-volume / foreign /
+// fresh read is 0. Max sum 7 x 150000 x 255 fits 32 bits.
+// voxel = hue rgb565 | boost u4 << 16 | emission << 24 | light block << 28; light = boost u4 | level x 16 (bits
+// 4..7) | hue rgb8 << 8.
+// Dispatch (64, 512, 1): y = slot, x * 64 + local = voxel in the slot.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Vox { uint v[]; } vox;
+layout(std430, set = 0, binding = 1) readonly buffer Tags { uint t[]; } tags;
+layout(std430, set = 0, binding = 2) readonly buffer Prev { uint l[]; } prev;
+layout(std430, set = 0, binding = 3) writeonly buffer Next { uint l[]; } next;
+layout(push_constant) uniform P { ivec4 cs; } pc; // xyz camera section
+#include "light_volume.glsl"
+
+const ivec3 N6[6] = ivec3[](ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0), ivec3(0, -1, 0), ivec3(0, 0, 1), ivec3(0, 0, -1));
+
+void main() {
+    uint slot = gl_WorkGroupID.y;
+    uint l = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    if (slot >= 512u || l >= 4096u) return;
+    uint idx = slot * 4096u + l;
+    uint t = tags.t[slot];
+    ivec3 q = ivec3(int(slot % 8u), int(slot / 64u), int(slot / 8u % 8u));
+    ivec3 lo = pc.cs.xyz - LV_HALF;
+    ivec3 sec = lo + ((q - lo) & ivec3(7)); // floorMod
+    ivec3 b = sec * 16 + ivec3(int(l & 15u), int(l >> 8), int((l >> 4) & 15u));
+    if ((t & LV_VALID) == 0u || (t & LV_COORDS) != lvTagOf(sec)) { next.l[idx] = 0u; return; }
+    uint v = vox.v[idx];
+    int emit = int((v >> 24) & 15u) * 16;
+    int stp = 16 * max(1, int(v >> 28));
+    // the level is the brightest of emission and neighbours (vanilla's rule). The hue / boost follow the EFFECTIVE
+    // level E (half levels: 2 x level + boost code - 8, the light's energy rank), propagated the same way: E = max(emission E,
+    // neighbour E - 2 x step); the hue mixes only sources strictly brighter than this voxel in E (the emission at E, neighbours
+    // with E_n - 2 step >= E - 1), weighted by their energy. E falls strictly along those edges, so the hue has no feedback loops:
+    // the old mix of every neighbour that still reached fed voxels back into each other and the integer division's floor bias
+    // pulled each channel to its smallest source over a few hundred frames (in game a torch beside a soul torch went yellow-green:
+    // soul red + torch green / blue). Where no source qualifies (E clamped at 1 far out), the neighbours giving the level decide.
+    int best = emit;
+    int sh = 2 * (stp / 16); // the step in half levels
+    int eBest = emit > 0 ? max(1, 2 * (emit / 16) + int((v >> 16) & 15u) - 8) : 0;
+    uint pn[6];
+    int wn[6], en[6];
+    for (int i = 0; i < 6; i++) {
+        int n = lvLookup(b + N6[i], pc.cs.xyz, true);
+        pn[i] = n < 0 ? 0u : prev.l[n];
+        int lv = int(pn[i] & 240u);
+        wn[i] = lv - stp; // bits 0..3 hold the boost code
+        en[i] = lv == 0 ? 0 : max(1, 2 * (lv / 16) + int(pn[i] & 15u) - 8);
+        best = max(best, wn[i]);
+        if (lv > 0) eBest = max(eBest, en[i] - sh);
+    }
+    if (best <= 0) { next.l[idx] = 0u; return; }
+    eBest = max(eBest, 1);
+    uint sr = 0u, sg = 0u, sb = 0u, sw = 0u;
+    int eEmit = emit > 0 ? max(1, 2 * (emit / 16) + int((v >> 16) & 15u) - 8) : 0;
+    if (emit > 0 && eEmit >= eBest) {
+        uint e2 = LV_HUE_W[min(eEmit, 37)];
+        // voxel hue rgb565 expanded to rgb8 (rounded)
+        sr = (((v & 31u) * 255u + 15u) / 31u) * e2;
+        sg = ((((v >> 5) & 63u) * 255u + 31u) / 63u) * e2;
+        sb = ((((v >> 11) & 31u) * 255u + 15u) / 31u) * e2;
+        sw = e2;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (wn[i] + stp <= 0 || en[i] <= eBest || en[i] - sh < eBest - 1) continue;
+        uint p = pn[i], w2 = LV_HUE_W[min(en[i], 37)];
+        sr += ((p >> 8) & 255u) * w2;
+        sg += ((p >> 16) & 255u) * w2;
+        sb += (p >> 24) * w2;
+        sw += w2;
+    }
+    if (sw == 0u) // nothing brighter in E qualifies: the neighbours that give the level
+        for (int i = 0; i < 6; i++) {
+            if (wn[i] != best) continue;
+            uint p = pn[i], w2 = LV_HUE_W[min(en[i], 37)];
+            sr += ((p >> 8) & 255u) * w2;
+            sg += ((p >> 16) & 255u) * w2;
+            sb += (p >> 24) * w2;
+            sw += w2;
+        }
+    if (sw == 0u) { sr = 255u; sg = 255u; sb = 255u; sw = 1u; } // unreachable in practice (the source that sets eBest always qualifies); defensive
+    uint code = uint(clamp(eBest - 2 * (best / 16) + 8, 0, 15));
+    uint h = sw / 2u; // rounded means
+    uvec3 dag = (uvec3(sr, sg, sb) + h) / sw;
+    // soft edge where two pools meet: half of the hue is the energy-weighted mean of EVERY lit neighbour (sideways and
+    // downstream too). That half feeds back with gain 1/2, so rounding errors stay bounded (no drift) while the seam between
+    // two DAG regions blends over a couple of blocks.
+    uint ar = 0u, ag = 0u, ab = 0u, aw = 0u;
+    for (int i = 0; i < 6; i++) {
+        if (wn[i] + stp <= 0) continue;
+        uint p = pn[i], w2 = LV_HUE_W[min(en[i], 37)];
+        ar += ((p >> 8) & 255u) * w2;
+        ag += ((p >> 16) & 255u) * w2;
+        ab += (p >> 24) * w2;
+        aw += w2;
+    }
+    uvec3 o = aw == 0u ? dag : (dag + (uvec3(ar, ag, ab) + aw / 2u) / aw + 1u) / 2u;
+    next.l[idx] = uint(best) | code | (o.r << 8) | (o.g << 16) | (o.b << 24);
+}

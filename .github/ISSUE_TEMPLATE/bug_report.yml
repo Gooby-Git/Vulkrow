@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Vulkrow does not work as described
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for reporting. Vulkrow is a pre-release: please check the Known limitations section of the README first,
+        and search the existing issues. Write the report in English.
+  - type: input
+    id: version
+    attributes:
+      label: Vulkrow version
+      description: The jar name, e.g. vulkrow-0.1.0+1.21.1.jar
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      placeholder: e.g. Radeon RX 7800 XT, GeForce RTX 4070
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Graphics driver and version
+      placeholder: e.g. Mesa 26.2.5 (RADV), NVIDIA 580.xx, AMD Adrenalin 25.x
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Arch Linux (kernel 7.2), Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: shaderpack
+    attributes:
+      label: Shader pack
+      description: Which shader pack was active (name and version), or "none". Also say if the No-RT tier was on.
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Other mods
+      description: Fabric Loader version and the other mods in the mods folder (a list of jar names is fine).
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What you expected, what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log files
+      description: >-
+        Attach logs/latest.log from the game folder, and the file from crash-reports/ if the game crashed.
+      placeholder: Drag and drop the files into this box.
+    validations:
+      required: true

@@ -1,0 +1,64 @@
+#version 450
+// pyramid, down step (render graph "bloom.down<k>"): level k = level k-1 at half size through the 4x4 quadratic
+// B-spline ([1,3,3,1]/8 per axis, half-sample mirror at the edges). Every source texel's weight lands on exactly its area at the new size, so the
+// level keeps the source's energy (nav.post.BloomModel.down is the CPU twin). 16 texelFetch: the graph sampler is nearest.
+// SANITIZE (first step only): NaN / Inf / negative texels of the imported source read as 0, the rest capped at E_MAX.
+#include "nav_bind.glsl"
+// half-sample mirror addressing (BloomModel.clamp): weight that would fall outside folds back, so borders keep the energy
+ivec2 mirror(ivec2 v, ivec2 n) {
+    v = mix(v, -1 - v, lessThan(v, ivec2(0)));
+    v = mix(v, 2 * n - 1 - v, greaterThanEqual(v, n));
+    return clamp(v, ivec2(0), n - 1);
+}
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const bool SANITIZE = false;
+// Karis weighting on the first step (each tap k_i k_j / (1 + luma), renormalised to the plain filter's in-source
+// weight): a flat field is unchanged, a lone firefly loses most of its energy. nav.post.BloomModel.downKaris = CPU twin.
+layout(constant_id = 1) const bool KARIS = false;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // sampled 0: level k-1; storage 0: level k
+    ivec4 size;   // xy: this level, zw: level k-1
+} pc;
+
+const float E_MAX = 64.0;
+const float K[4] = float[4](0.125, 0.375, 0.375, 0.125);
+
+// the source is read as if zero-padded to 2 x this level's size (an odd side gets one empty texel) and mirrored about that
+// padded edge (BloomModel.down): every source texel gives exactly its area to this level, odd sides included
+vec3 src(int x, int y) {
+    ivec2 q = mirror(ivec2(x, y), 2 * pc.size.xy);
+    if (any(greaterThanEqual(q, pc.size.zw))) return vec3(0.0);
+    vec3 v = texelFetch(NAV_TEX(0), q, 0).rgb;
+    if (SANITIZE) {
+        v = mix(v, vec3(0.0), bvec3(isnan(v.r) || isinf(v.r), isnan(v.g) || isinf(v.g), isnan(v.b) || isinf(v.b)));
+        v = clamp(v, 0.0, E_MAX);
+    }
+    return v;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    vec3 s = vec3(0.0);
+    if (KARIS) {
+        float wk = 0.0, inside = 0.0;
+        for (int j = 0; j < 4; j++)
+            for (int i = 0; i < 4; i++) {
+                ivec2 q = mirror(ivec2(2 * p.x - 1 + i, 2 * p.y - 1 + j), 2 * pc.size.xy);
+                if (any(greaterThanEqual(q, pc.size.zw))) continue;
+                float k = K[i] * K[j];
+                vec3 v = src(2 * p.x - 1 + i, 2 * p.y - 1 + j);
+                float w = k / (1.0 + dot(v, vec3(0.2126, 0.7152, 0.0722)));
+                s += w * v;
+                wk += w;
+                inside += k;
+            }
+        s = wk > 0.0 ? s / wk * inside : vec3(0.0);
+    } else {
+        for (int j = 0; j < 4; j++)
+            for (int i = 0; i < 4; i++)
+                s += (K[i] * K[j]) * src(2 * p.x - 1 + i, 2 * p.y - 1 + j);
+    }
+    imageStore(NAV_OUT_F16(0), p, vec4(s, 1.0));
+}

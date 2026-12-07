@@ -1,0 +1,22 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.elemore.vulkrow.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "dev.elemore.vulkrow.mixin.VulkrowCompatPlugin",
+  "client": [
+    "gl.GL11CM",
+    "gl.GL15CM",
+    "gl.GL32CM",
+    "gl.GL33CM",
+    "gl.GLM",
+    "gl.GlStateManagerFboM",
+    "reload.LoadingOverlayM",
+    "material.TextureAtlasMaterialM",
+    "compat.watermedia.GLEngineM",
+    "compat.satin.RenderTargetSatinM"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

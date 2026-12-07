@@ -1,0 +1,179 @@
+#version 450
+// atmos.march, half render res. Per half-res texel h the atmosphere at render pixel 2h (the same
+// pixel shadow.resolve uses): out = (L, T), L in-scattered light (display-referred, the space the RGBA8 scene blends in),
+// T transmittance; atmos.apply makes the scene L + scene x T. Terms and order exactly as deferred/atmos_apply.frag (the
+// oracle; CPU twin nav.atmos.AtmosModel.shade, called per texel by nav.atmos.AtmosMarchModel.march).
+// Inputs: navW[0] depth, navW[1..4] shadow maps (spec SHAFTS; else the depth repeated, never read), navW[5] sky octa map
+// (spec SKY), navWB[0] light words, navWB[1] slot tags -> navWOutF16[0]. Loops bounded by constants.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int SHAFTS = 1;
+layout(constant_id = 1) const int SKY = 0;
+#include "atmos_common.glsl"
+
+float heightIntegral(float y, float base, float H) {
+    return y < base ? y - base - H : -H * exp((base - y) / H);
+}
+
+// mean density along the ray between heights yc and yp of the law "1 below base, exp((base - y) / H) above"
+float heightDensity(float yc, float yp, float base, float H) {
+    return abs(yp - yc) > 0.5 ? (heightIntegral(yp, base, H) - heightIntegral(yc, base, H)) / (yp - yc) : (yp < base ? 1.0 : exp((base - yp) / H));
+}
+
+// height fog: fills the shared HeightFogParams from the atmosphere block (rt/height_fog.glsl); o = camera, p = point, world
+float heightFog(vec3 o, vec3 p, float viewDist) {
+    HeightFogParams hp;
+    hp.base = A.hfog0.x; hp.thickness = A.hfog0.y; hp.density = A.hfog0.z; hp.start = A.hfog0.w;
+    hp.patchiness = A.hfog1.x; hp.hazeAmount = A.hfog1.y; hp.hazeDistance = A.hfog1.z; hp.weather = A.hfog1.w;
+    hp.opacity = A.fogC.w; hp.time = A.camFrac.w;
+    return heightFogAmount(hp, p, o, viewDist);
+}
+
+float hg4pi(float c, float g) {
+    float d = 1.0 + g * g - 2.0 * g * c;
+    return (1.0 - g * g) / (d * sqrt(d));
+}
+
+float smFetch(int c, vec2 uv) {
+    if (c == 0) return texelFetch(navW[1], clamp(ivec2(uv * vec2(textureSize(navW[1], 0))), ivec2(0), textureSize(navW[1], 0) - 1), 0).r;
+    if (c == 1) return texelFetch(navW[2], clamp(ivec2(uv * vec2(textureSize(navW[2], 0))), ivec2(0), textureSize(navW[2], 0) - 1), 0).r;
+    if (c == 2) return texelFetch(navW[3], clamp(ivec2(uv * vec2(textureSize(navW[3], 0))), ivec2(0), textureSize(navW[3], 0) - 1), 0).r;
+    return texelFetch(navW[4], clamp(ivec2(uv * vec2(textureSize(navW[4], 0))), ivec2(0), textureSize(navW[4], 0) - 1), 0).r;
+}
+
+// visibility of a camera-relative point in the air (1 lit, 0 shadowed; outside every map = lit): the first cascade from the
+// view-depth one on whose box holds the point, compared with a small constant bias (an air point has no surface slope)
+float airVis(vec3 p) {
+    int n = int(A.light.w);
+    float viewZ = dot(p, A.viewFwd.xyz);
+    if (n < 1 || viewZ > A.cinfo[n - 1].z) return 1.0;
+    int c0 = viewZ < A.cinfo[0].z ? 0 : viewZ < A.cinfo[1].z ? 1 : viewZ < A.cinfo[2].z ? 2 : 3;
+    for (int c = c0; c < 4; c++) {
+        if (c >= n) break;
+        vec4 lc = A.cascade[c] * vec4(p, 1.0);
+        if (any(greaterThan(abs(lc.xy), vec2(1.0))) || lc.z >= 1.0 || lc.z <= 0.0) continue;
+        return lc.z - A.cinfo[c].w <= smFetch(c, lc.xy * 0.5 + 0.5) ? 1.0 : 0.0;
+    }
+    return 1.0;
+}
+
+// ---- aerial perspective: the composed sky (octa map, display encoded, sky.compose's horizon band toward the fog colour)
+vec2 aOctEncode(vec3 d) {
+    d /= abs(d.x) + abs(d.y) + abs(d.z);
+    vec2 p = d.xz;
+    if (d.y < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    return p * 0.5 + 0.5;
+}
+
+ivec2 aOctWrap(ivec2 t, int n) {
+    if (t.x < 0) t = ivec2(-1 - t.x, n - 1 - t.y);
+    else if (t.x >= n) t = ivec2(2 * n - 1 - t.x, n - 1 - t.y);
+    if (t.y < 0) t = ivec2(n - 1 - t.x, -1 - t.y);
+    else if (t.y >= n) t = ivec2(n - 1 - t.x, 2 * n - 1 - t.y);
+    return t;
+}
+
+vec3 fogColour(vec3 dir) {
+    if (SKY == 0 || A.skyMix.x <= 0.0) return A.fogC.rgb;
+    vec3 d = normalize(vec3(dir.x, max(dir.y, 0.0), dir.z) + vec3(0.0, 1e-4, 0.0));
+    int n = textureSize(navW[5], 0).x;
+    vec2 f = aOctEncode(d) * float(n) - 0.5;
+    ivec2 i = ivec2(floor(f));
+    vec2 t = f - vec2(i);
+    vec3 a = texelFetch(navW[5], aOctWrap(i, n), 0).rgb, b = texelFetch(navW[5], aOctWrap(i + ivec2(1, 0), n), 0).rgb;
+    vec3 c = texelFetch(navW[5], aOctWrap(i + ivec2(0, 1), n), 0).rgb, e = texelFetch(navW[5], aOctWrap(i + ivec2(1, 1), n), 0).rgb;
+    vec3 s = pow(max(mix(mix(a, b, t.x), mix(c, e, t.x), t.y), vec3(0.0)), vec3(1.0 / 2.2));
+    float h = 1.0 - smoothstep(-0.02, max(A.skyMix.y, 1e-3), d.y);
+    s = clamp(mix(s, A.fogC.rgb, h * A.skyMix.z), 0.0, 1.0);
+    return mix(A.fogC.rgb, s, A.skyMix.x);
+}
+
+void main() {
+    ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
+    if (hp.x >= int(A.size.z) || hp.y >= int(A.size.w)) return;
+    ivec2 px = min(hp * 2, ivec2(A.size.xy) - 1);
+    float z = texelFetch(navW[0], px, 0).r;
+    bool sky = atmosSky(z);
+    vec3 dir;
+    float dist = 0.0;
+    vec3 pos = vec3(0.0);
+    if (sky) {
+        vec3 a = atmosWorld(px, 1.0 - A.viewFwd.w), b = atmosWorld(px, A.viewFwd.w);
+        dir = normalize(b - a);
+    } else {
+        pos = atmosWorld(px, z);
+        dist = length(pos);
+        dir = pos / max(dist, 1e-6);
+    }
+    vec2 fc = vec2(px) + 0.5;
+    float jitter = fract(fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715)))) + A.steps.z);
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    int dim = A.camBlock.w, flags = A.cs.w;
+
+    if (SHAFTS != 0 && A.shaft.x > 0.0 && (flags & ATMOS_F_SHADOWS) != 0) {
+        float tEnd = sky ? A.shaft.z : min(dist, A.shaft.z);
+        int n = clamp(int(A.steps.x), 1, ATMOS_MAX_STEPS);
+        float acc = 0.0, nn = float(n * n);
+        for (int i = 0; i < ATMOS_MAX_STEPS; i++) {
+            if (i >= n) break;
+            float u = (float(i) + jitter) / float(n);
+            float t = tEnd * u * u;
+            float dt = tEnd * float(2 * i + 1) / nn;
+            acc += airVis(dir * t) * exp(-A.shaftC.w * t) * dt;
+        }
+        float ph = mix(1.0, hg4pi(dot(dir, A.light.xyz), A.shaft.w), 0.7);
+        L += A.shaftC.rgb * (A.shaft.x * A.shaft.y * ph * acc);
+        T *= exp(-A.shaftC.w * tEnd);
+    }
+
+    if (A.lfog.x > 0.0 && (flags & ATMOS_F_VOLUME) != 0) {
+        float tEnd = sky ? A.lfog.y : min(dist, A.lfog.y);
+        int n = clamp(int(A.steps.y), 1, ATMOS_MAX_STEPS);
+        vec3 acc = vec3(0.0);
+        float nn = float(n * n);
+        for (int i = 0; i < ATMOS_MAX_STEPS; i++) {
+            if (i >= n) break;
+            float u = (float(i) + jitter) / float(n);
+            float t = tEnd * u * u;
+            float dt = tEnd * float(2 * i + 1) / nn;
+            ivec3 b = A.camBlock.xyz + ivec3(floor(A.camFrac.xyz + dir * t));
+            ivec3 s = b >> 4;
+            if (any(lessThan(s, A.cs.xyz - 4)) || any(greaterThanEqual(s, A.cs.xyz + 4))) continue;
+            uvec3 q = uvec3(s & ivec3(7));
+            uint tag = navWB[1].w[(q.y * 8u + q.z) * 8u + q.x];
+            uint want = (uint(s.x) & 2047u) | ((uint(s.y) & 255u) << 11) | ((uint(s.z) & 2047u) << 19);
+            if ((tag & 0x80000000u) == 0u || (tag & 0x3FFFFFFFu) != want) continue;
+            ivec3 l = b & ivec3(15);
+            uint w = navWB[0].w[((q.y * 8u + q.z) * 8u + q.x) * 4096u + uint(l.y * 256 + l.z * 16 + l.x)];
+            uint lev = w & 240u;
+            if (lev == 0u) continue;
+            float e = pow(float(lev) / 240.0, A.lfog.w) * dt;
+            acc += e * vec3(float((w >> 8) & 255u), float((w >> 16) & 255u), float(w >> 24)) / 255.0;
+        }
+        L += acc * (A.lfog.x * A.lfog.z);
+    }
+
+    if (!sky) {
+        vec3 fc3 = (A.fogC.w > 0.0 || A.wall.x > 0.0) && dim == 0 ? fogColour(dir) : A.fogC.rgb;
+        if (A.fogC.w > 0.0 && dim == 0) {
+            vec3 o = vec3(A.camBlock.xyz) + A.camFrac.xyz;
+            float m = clamp(heightFog(o, o + pos, dist), 0.0, 1.0);
+            L = L * (1.0 - m) + fc3 * m;
+            T *= 1.0 - m;
+        }
+        if (A.dimFog.z > 0.0 && (dim == 1 || dim == 2)) {
+            float camY = float(A.camBlock.y) + A.camFrac.y;
+            float density = heightDensity(camY, camY + pos.y, A.dimFog.w, A.dimFog.y);
+            float m = clamp((1.0 - exp(-max(0.0, dist - 8.0) * density * A.dimFog.x)) * A.dimFog.z, 0.0, 1.0);
+            L = L * (1.0 - m) + A.dimC.rgb * m;
+            T *= 1.0 - m;
+        }
+        if (A.wall.x > 0.0 && dim == 0) {
+            float l = max(length(pos.xz), abs(pos.y));
+            float w = smoothstep(A.wall.x * (1.0 - A.wall.y), A.wall.x, l);
+            L = L * (1.0 - w) + fc3 * w;
+            T *= 1.0 - w;
+        }
+    }
+    imageStore(navWOutF16[0], hp, vec4(L, T));
+}

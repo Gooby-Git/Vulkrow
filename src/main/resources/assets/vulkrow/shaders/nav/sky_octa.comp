@@ -1,0 +1,31 @@
+#version 450
+// render graph "sky.octa": the smooth part of the sky (gradient, twilight band, rain grey, glare) as an octahedral
+// radiance map, one texel per direction (RECON 5.12: sky pixels then cost one fetch). Linear RGBA16F.
+#include "nav_bind.glsl"
+#include "sky_common.glsl"
+#include "sky_aurora.glsl"
+#include "sky_clouds.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // storage 0: the octahedral image
+    vec4 sun;     // xyz sun direction (world, unit), w rain 0..1
+    vec4 misc;    // x thunder, y time (s), z aurora gate (snowy biome x full moon), w camera height (world y)
+    vec4 drift;   // xy aurora drift (camera xz and time), zw cloud origin (camera xz + wind, wrapped)
+    ivec4 size;   // x = y = map size N
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int n = pc.size.x;
+    if (p.x >= n || p.y >= n) return;
+    vec3 d = octDecode((vec2(p) + 0.5) / float(n));
+    vec3 c = skyRadiance(d, pc.sun.xyz, pc.sun.w);
+    float day = smoothstep(-0.10, 0.30, pc.sun.y);
+    c += skyAurora(d, pc.drift.xy, pc.misc.z * (1.0 - pc.sun.w), (1.0 - day) * (1.0 - day));
+    // layer clouds over the sky (the zenith colour as their ambient)
+    vec3 amb = skyRadiance(vec3(0.0, 1.0, 0.0), pc.sun.xyz, pc.sun.w);
+    vec4 cl = skyClouds(d, pc.misc.w, pc.drift.zw, pc.sun.xyz, pc.sun.w, amb, c);
+    c = c * cl.a + cl.rgb;
+    imageStore(NAV_OUT_F16(0), p, vec4(c, 1.0));
+}

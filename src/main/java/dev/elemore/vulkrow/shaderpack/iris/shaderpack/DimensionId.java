@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+// Copyright (c) the Iris contributors (IrisShaders/Iris), LGPL-3.0-only (NOTICE)
+// Derived from Iris 12ea3bf1: common/src/main/java/net/irisshaders/iris/shaderpack/DimensionId.java
+// Modified by Vulkrow contributors (2026-12-03): package moved to dev.elemore.vulkrow.shaderpack.iris.shaderpack; Vulkrow changes marked "VULKROW:"
+package dev.elemore.vulkrow.shaderpack.iris.shaderpack;
+
+import dev.elemore.vulkrow.shaderpack.iris.shaderpack.materialmap.NamespacedId;
+
+public class DimensionId {
+	public static final NamespacedId OVERWORLD = new NamespacedId("minecraft", "overworld");
+	public static final NamespacedId NETHER = new NamespacedId("minecraft", "the_nether");
+	public static final NamespacedId END = new NamespacedId("minecraft", "the_end");
+}

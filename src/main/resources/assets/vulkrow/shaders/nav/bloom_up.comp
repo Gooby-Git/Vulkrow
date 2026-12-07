@@ -1,0 +1,63 @@
+#version 450
+// pyramid, up step (render graph "bloom.up<k>"): U_k = w_k D_k + cs up(C), C = the next coarser result (or D_N with
+// cs = w_N on the first up step: the coarsest level is never stored on its own). up() is the exact 2x tent-bilinear kernel:
+// [1,5,7,3]/16 on coarse texels i-2..i+1 for an even fine texel 2i, [3,7,5,1]/16 on i-1..i+2 for an odd one (a [1,2,1] tent
+// at coarse spacing convolved with the bilinear 3/4-1/4 split). Each coarse texel's weight lands on exactly its area, so
+// with sum(w) = 1 the bloom keeps the source's energy (nav.post.BloomModel.up is the CPU twin).
+#include "nav_bind.glsl"
+// half-sample mirror addressing (BloomModel.clamp): weight that would fall outside folds back, so borders keep the energy
+ivec2 mirror(ivec2 v, ivec2 n) {
+    v = mix(v, -1 - v, lessThan(v, ivec2(0)));
+    v = mix(v, 2 * n - 1 - v, greaterThanEqual(v, n));
+    return clamp(v, ivec2(0), n - 1);
+}
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const bool COARSE = true;
+// SANITIZE (level 0 only: D_0 is the imported source): NaN / Inf / negative read as 0, the rest capped at E_MAX (as the first
+// down step)
+layout(constant_id = 1) const bool SANITIZE = false;
+const float E_MAX = 64.0;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // sampled 0: D_k, sampled 1: C; storage 0: U_k
+    ivec4 size;   // xy: this level, zw: C's size
+    vec4 w;       // x w_k, y cs (C's weight)
+} pc;
+
+const float UE[4] = float[4](1.0 / 16.0, 5.0 / 16.0, 7.0 / 16.0, 3.0 / 16.0);
+const float UO[4] = float[4](3.0 / 16.0, 7.0 / 16.0, 5.0 / 16.0, 1.0 / 16.0);
+
+vec3 gatherUp(ivec2 f) {
+    bool ex = (f.x & 1) == 0, ey = (f.y & 1) == 0;
+    ivec2 b = (f >> 1) - ivec2(ex ? 2 : 1, ey ? 2 : 1);
+    vec3 u = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+        float wy = ey ? UE[j] : UO[j];
+        for (int i = 0; i < 4; i++) {
+            float wx = ex ? UE[i] : UO[i];
+            u += (wx * wy) * texelFetch(NAV_TEX(1), mirror(b + ivec2(i, j), pc.size.zw), 0).rgb;
+        }
+    }
+    return u;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    vec3 d = texelFetch(NAV_TEX(0), p, 0).rgb;
+    if (SANITIZE) {
+        d = mix(d, vec3(0.0), bvec3(isnan(d.r) || isinf(d.r), isnan(d.g) || isinf(d.g), isnan(d.b) || isinf(d.b)));
+        d = clamp(d, 0.0, E_MAX);
+    }
+    vec3 s = pc.w.x * d;
+    if (COARSE) {
+        // an odd side: the padded texel past the edge (the coarse level covers 2 x its size) does not exist, so the last
+        // texel gathers its share too (BloomModel.up: energy kept)
+        int ex = (p.x == pc.size.x - 1 && (pc.size.x & 1) == 1) ? 1 : 0, ey = (p.y == pc.size.y - 1 && (pc.size.y & 1) == 1) ? 1 : 0;
+        vec3 u = vec3(0.0);
+        for (int oy = 0; oy <= ey; oy++)
+            for (int ox = 0; ox <= ex; ox++) u += gatherUp(p + ivec2(ox, oy));
+        s += pc.w.y * u;
+    }
+    imageStore(NAV_OUT_F16(0), p, vec4(s, 1.0));
+}

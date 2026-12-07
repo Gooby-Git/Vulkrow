@@ -1,0 +1,474 @@
+Vulkrow
+=======
+Vulkrow is licensed under the GNU Lesser General Public License, version 3 only (LGPL-3.0-only). The licence text is in
+COPYING.LESSER; it adds permissions to the GNU General Public License version 3, whose text is in COPYING. Vulkrow-authored
+code is LGPL-3.0-only.
+
+Code taken from other projects keeps its own licence and its copyright notices, as listed below. LGPL-3.0 code from VulkanMod,
+Iris, Vitrail-Shaders, Canvas (through Iris) and Caustica is used under its own LGPL-3.0 licence; MIT, Apache-2.0, BSD and
+public-domain code under those terms. Third-party file headers are kept as received. Files copied from other projects are listed
+below with their source and licence as received. Third-party licence texts are in licenses/ (also packed into the jar under
+licenses/), and the libraries bundled in the jar are described in THIRD_PARTY.md.
+
+Vista and Navidson: the author of Vista, Navidson and Vulkrow licenses the parts of his own projects that are used in Vulkrow
+under LGPL-3.0-only (grant of 2026-12-07; it replaces the GPL-3.0-only grant of 2026-11-26 and the LGPL grant of 2026-11-15).
+The files are listed below under "Vista" and "Navidson". Third-party code that was inside those projects keeps its own licence.
+
+Minecraft: parts derived from Minecraft (Mojang Studios), such as shader sources and code shapes that VulkanMod adapted from the
+  game and Vulkrow inherits, remain Mojang's and are not covered by this licence. Minecraft itself is not distributed with Vulkrow.
+
+Base: VulkanMod (https://github.com/xCollateral/VulkanMod), Copyright (c) xCollateral and contributors, LGPL-3.0 (original
+  licence text kept in licenses/LGPL-3.0-VulkanMod.txt). Vulkrow is a fork of VulkanMod tag 0.5.5 (commit
+  f23855f2675f1efb52fb8aa2c26bc23dccfb5543), Minecraft 1.21.1. Files under net/vulkanmod/ (Java packages, shaders and resources)
+  have been modified by the Vulkrow project since 2026-11-15; the git history records every change. Upstream Java packages
+  (net.vulkanmod.*) are kept so upstream changes merge cleanly. New Vulkrow code lives under dev.elemore.vulkrow.
+
+Sodium (https://github.com/CaffeineMC/sodium, JellySquid and the CaffeineMC contributors), through VulkanMod:
+  VulkanMod's smooth-lighting pipeline (net/vulkanmod/render/chunk/build/light/**, ModelQuadFlags) was adapted by VulkanMod
+  from Sodium; its source keeps VulkanMod's comment "Re-adapted Sodium's smooth light pipeline". VulkanMod added it on
+  2024-02-28 (VulkanMod commit 57d629c "Rework chunk building"). On that date Sodium's repository was under LGPL-3.0 (COPYING +
+  COPYING.LESSER, README: "provided under the terms of the GNU LGPLv3"); Sodium changed to the PolyForm Shield licence on
+  2024-04-06 (Sodium commit d70c1042c7). The exact Sodium revision VulkanMod adapted is not recorded; it is used here under
+  LGPL-3.0 on that basis. Vulkrow inherits these files; it changed two of them (data/LightDataAccess.java: ambient occlusion
+  from light-emitting neighbours as vanilla does; flat/FlatLightPipeline.java: an emitting block's own light on its flat faces),
+  marked "Vulkrow" in the source and recorded in the git history.
+
+FabricMC (Fabric API, https://github.com/FabricMC/fabric), through VulkanMod: the Fabric Rendering API implementation under
+  net/vulkanmod/render/chunk/build/frapi/** and net/vulkanmod/mixin/render/frapi/** is adapted from Fabric API's Indigo renderer.
+  16 files carry FabricMC's header (Copyright (c) 2016, 2017, 2018, 2019 FabricMC, Apache License 2.0, text in
+  licenses/Apache-2.0.txt). Vulkrow modified MutableQuadViewImpl.java and QuadViewImpl.java (each has a "Modified by the Vulkrow
+  project" line under the FabricMC header) and AbstractBlockRenderContext.java (VulkanMod's file, same line at the top). The
+  Fabric API modules bundled in the jar (META-INF/jars/fabric-*.jar) are unmodified and carry their own LICENSE files.
+
+Canvas (https://github.com/vram-guild/canvas, the Canvas contributors, LGPL-3.0 per its repository LICENSE), through Iris:
+  Iris's JcppProcessor and PropertiesPreprocessor carry the comment "Derived from GlShader from Canvas, licenced under LGPL";
+  their Vulkrow ports (src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/JcppProcessor.java and
+  PropertiesPreprocessor.java) keep it and are listed under Iris below.
+
+Chris Wellons, hash-prospector "lowbias32" integer hash (https://github.com/skeeto/hash-prospector, public domain, The
+  Unlicense): the two-round multiply-xorshift constants used by Vulkrow's sky hash in
+  src/main/resources/assets/vulkrow/shaders/nav/sky_hash.glsl and by the height-fog noise in
+  src/main/resources/vulkrow/rt/height_fog.glsl and AtmosModel.java.
+
+stb_image_resize (Sean Barrett, v0.90, public domain) and Fabian Giesen's float-to-sRGB8 table (https://gist.github.com/rygorous/2203834,
+  public domain): the table in src/main/java/dev/elemore/vulkrow/texture/MipFilter.java.
+
+AMD FidelityFX SDK v1.1.4 (MIT), compiled into the optional native library vulkrow-native/ (libvulkrow_fsr): see THIRD_PARTY.md
+  for the licence text, the pinned commit and the modifications (vulkrow-native/fsr/patches/ffx-1.1.4-vulkrow.patch). The SDK
+  source is not copied into this repository; vulkrow-native/fsr/fetch-sdk.sh downloads it by commit and content hash.
+  FSR 3.1.6 parity: shader and debug-check changes come from AMD FidelityFX SDK v2.4.0 (MIT, commit 7539ae8, same
+  copyright holder), fetched by vulkrow-native/fsr/fetch-sdk-2.4.0.sh and verified by check-shader-delta.sh; no signed binaries.
+  FSR 3.1.6 frame interpolation: the patch carries five frame-interpolation shader headers of SDK v2.4.0 (MIT,
+  commit 7539ae8, Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation: ffx_frameinterpolation.h, _setup.h,
+  _game_motion_vector_field.h, _optical_flow_vector_field.h, _compute_inpainting_pyramid.h) with their AMD MIT headers, and the
+  matching host constant-buffer fields and motion-vector-field clears. Vulkrow's own changes in the same patch: descriptor
+  pool size count, binding-patch errors propagated, wave-size-agnostic optical-flow reductions.
+
+Vitrail-Shaders (LGPL-3.0-only), https://github.com/avpbynf/Vitrail-Shaders (commit 7a3cdcb)
+  src/main/java/dev/elemore/vulkrow/shaderpack/ProgramSet.java: the program fallback parent map follows
+  Vitrail's common/src/main/java/dev/vitrail/pack/model/ProgramFallbacks.java, which Vitrail's NOTICE
+  lists as derived from Iris (https://github.com/IrisShaders/Iris, LGPL-3.0, copyright the Iris
+  contributors). Re-typed as a table; no other Vitrail or Iris code is copied.
+  Vitrail's NOTICE and documentation were also used as a checklist of Iris rules, each checked against Iris 1.21.1; the two
+  rules taken from it are Iris behaviour (listed under Iris below), no Vitrail code or text is copied.
+
+Iris (LGPL-3.0-only), https://github.com/IrisShaders/Iris (branch 1.21.1, commit 12ea3bf1),
+  copyright the Iris contributors. Adapted, with modification notices in the file headers:
+  src/main/java/dev/elemore/vulkrow/shaderpack/runtime/IrisUniformSources.java (now
+  src/main/java/dev/elemore/vulkrow/shaderpack/runtime/GameIrisInputs.java, the input seam; uniforms/BiomeUniforms, CommonUniforms,
+  IdMapUniforms, transforms/SmoothedFloat) and src/main/java/dev/elemore/vulkrow/shaderpack/IrisDefines.java
+  (shaderpack/IrisDefines, parsing/BiomeCategories, mixin/MixinBiomes). Behaviour also matched without copying code:
+  the alpha test rule (pipeline/transform/transformer/CommonTransformer, pipeline/programs/ShaderKey) in PackGlsl and
+  FrameExecutor, SSBO creation (gl/buffer/ShaderStorageBuffer*) in VkPackBackend.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/IrisShadowMatrices.java (shadows/ShadowMatrices,
+  shadows/ShadowRenderer.getShadowAngle, uniforms/CelestialUniforms.isDay, shaderpack/properties/PackShadowDirectives
+  defaults). Behaviour matched without copying code: custom texture filtering and wrap (shaderpack/ShaderPack.readTexture,
+  targets/backed/NativeImageBackedCustomTexture, NoiseTexture) and the renderStage ordinals (pipeline/WorldRenderingPhase)
+  in FrameExecutor and VkPackBackend.
+  IrisUniformSources.java (now GameIrisInputs.java) was extended with uniforms/IrisExclusiveUniforms (player health / hunger / air / armor,
+  camera and selection uniforms, world info), the CommonUniforms player flags, mixin/MixinLightTexture
+  (darknessLightFactor) and mixin/MixinLevelRenderer (cloudTime). Behaviour matched without copying code: the Sodium
+  terrain inputs (pipeline/transform/transformer/SodiumTransformer: gl_TextureMatrix[0] identity, true-uv
+  gl_MultiTexCoord0 and mc_midTexCoord) in PackGlsl and FrameExecutor, and the sky render phases
+  (pipeline/WorldRenderingPhase SKY / SUNSET / STARS / VOID) in WorldPass.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/IrisFog.java (pipeline/transform/transformer/
+  CommonTransformer gl_Fog struct, uniforms/IrisInternalUniforms, uniforms/FogUniforms) and
+  src/main/java/dev/elemore/vulkrow/shaderpack/runtime/IrisNoiseTexture.java (targets/backed/NativeImageBackedNoiseTexture).
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/DrawIds.java (uniforms/CapturedRenderingState,
+  helpers/EntityState, mixin/vertices/MixinBufferBuilder, pipeline/transform/transformer/EntityPatcher, uniforms/CommonUniforms),
+  src/main/java/dev/elemore/vulkrow/shaderpack/runtime/IrisLayerIds.java and the entity-context mixins
+  src/main/java/net/vulkanmod/mixin/render/VulkrowDrawIdsM.java, src/main/java/net/vulkanmod/mixin/render/VulkrowBlockEntityIdsM.java,
+  src/main/java/net/vulkanmod/mixin/render/VulkrowItemIdsM.java, src/main/java/net/vulkanmod/mixin/render/VulkrowArmorIdsM.java,
+  src/main/java/net/vulkanmod/mixin/render/VulkrowCapeIdsM.java, src/main/java/net/vulkanmod/mixin/render/VulkrowElytraIdsM.java,
+  src/main/java/net/vulkanmod/mixin/render/VulkrowHorseArmorIdsM.java, src/main/java/net/vulkanmod/mixin/render/VulkrowCrystalBeamIdsM.java,
+  src/main/java/net/vulkanmod/mixin/render/VulkrowNameTagIdM.java (mixin/entity_render_context/*, mixin/MixinEntityRenderDispatcher).
+  It also adapted src/main/java/net/vulkanmod/mixin/render/VulkrowConstantMoodM.java (mixin/MixinBiomeAmbientSoundsHandler,
+  mixin/MixinLocalPlayer). Behaviour matched without copying code: the blendFunc uniform (uniforms/CommonUniforms,
+  gl/blending/BlendModeOverride, pipeline/CompositeRenderer) in IrisBlendFunc, at_midBlock (vertices/ExtendedDataHelper) in
+  WideTerrainVertex, the sky fog view (uniforms/FogUniforms, uniforms/IrisInternalUniforms) in IrisFog and WorldPass.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/PackHorizon.java (pathways/HorizonRenderer and its
+  call site in pipeline/IrisRenderingPipeline.beginLevelRendering). Behaviour matched without copying code:
+  pathways/CenterDepthSampler + the centerDepth shaders (centerDepthSmooth smoothing, half-life, first sample) in
+  FrameExecutor, uniforms/WorldTimeUniforms checked against GameInputs.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/iris/pipeline/IrisShaderRouting.java (pipeline/programs/ShaderKey:
+  program, alpha-test and FULLBRIGHT columns; mixin/MixinGameRenderer: the core shader getter overrides). Behaviour matched without
+  copying code: the missing-vertex-input constants and gl_Color x iris_ColorModulator of pipeline/transform/transformer/VanillaTransformer
+  and gl/state/ShaderAttributeInputs (newLines) in VanillaLayout, PackGlsl and WorldPass.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/ExtendedVertexData.java (mixin/vertices/
+  MixinBufferBuilder.fillExtendedData, vertices/sodium/ModelToEntityVertexSerializer, EntityToTerrainVertexSerializer,
+  GlyphExtVertexSerializer; and vertices/NormalHelper, which carries FabricMC's Apache-2.0 notice: Copyright (c) 2016, 2017,
+  2018, 2019 FabricMC, Licensed under the Apache License, Version 2.0). Behaviour matched without copying code: the fully
+  buffered block-entity batching (batchedentityrendering FullyBufferedMultiBufferSource) as per-type companion buffers in
+  PhaseRenderType / VulkrowBufferSourceM, and the translucent entity programs before deferred (EntitiesTrans / BlockTrans) in PassGraph.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/runtime/PhaseRenderType.java (layer/OuterWrappedRenderType,
+  layer/BufferSourceWrapper, layer/BlockEntityRenderStateShard, layer/EntityRenderStateShard, layer/GbufferPrograms),
+  src/main/java/dev/elemore/vulkrow/shaderpack/runtime/EndPortalQuads.java and
+  src/main/java/net/vulkanmod/mixin/render/VulkrowEndPortalM.java (mixin/MixinTheEndPortalRenderer). Behaviour matched without copying
+  code: which programs may use entityId / blockEntityId / currentRenderedItemId undeclared
+  (pipeline/transform/transformer/EntityPatcher, VanillaTransformer) in PackGlsl and FrontEnd.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/GlEnv.java (gl/shader/StandardMacros: OS, GL vendor /
+  renderer / version macros and the MC_<extension> list) over stored GL driver profiles (src/main/resources/vulkrow/glenv:
+  extension names measured with eglinfo on a test machine or taken from opengl.gpuinfo.org reports, facts only).
+  Also adapted src/main/java/net/vulkanmod/mixin/render/VulkrowPackSkyToggleM.java (mixin/sky/
+  MixinLevelRenderer_SunMoonToggle) and src/main/java/net/vulkanmod/mixin/render/VulkrowPackCloudsM.java (mixin/sky/
+  MixinOptions_CloudsOverride). Behaviour matched without copying code: per-file program.<path>.enabled for compute
+  programs and the _a.._z chain stop (shaderpack/ShaderPack, shaderpack/programs/ProgramSet) in FrontEnd; frustum.culling /
+  occlusion.culling (mixin/MixinLevelRenderer) in SectionGraph.
+  Behaviour also matched without copying code: custom image directives of every dimensionality (shaderpack/properties/
+  ShaderProperties image.*, gl/image/GlImage) in PackProperties / ResourcePlan / the pack backends; voxelizeLightBlocks
+  (compat/sodium/mixin/MixinChunkMeshBuildTask) in PackMeshSettings.lightBlockQuad and BuildTask; the entity half of
+  frustum.culling (mixin/MixinLevelRenderer, shadows/frustum/fallback/NonCullingFrustum) in VulkrowPackEntityFrustumM and
+  shaderpack/runtime/NonCullingFrustum.
+  Also adapted src/main/java/dev/elemore/vulkrow/shaderpack/IrisLineWiden.java (pipeline/transform/transformer/
+  VanillaTransformer: iris_widen_lines and its main() wrapper for "new lines"). Behaviour matched without copying code:
+  AlphaTests.VERTEX_ALPHA (gl/blending/AlphaTest.toExpression, pipeline/transform/transformer/EntityPatcher iris_vertexColor
+  pass-through, VanillaTransformer gl_Color) and core-profile vaColor x iris_ColorModulator (VanillaCoreTransformer) in PackGlsl,
+  iris_VIEW_SCALE / iris_LineWidth / iris_ScreenSize (VanillaTransformer, uniforms/VanillaUniforms) in FrameExecutor.
+  Behaviour also matched without copying code (rules located through Vitrail-Shaders' NOTICE, LGPL-3.0-only):
+  size.buffer per axis with the fraction truncated in float and the legacy target name looked up first
+  (gl/texture/TextureScaleOverride, gl/image/GlImage.Relative, shaderpack/properties/PackDirectives.getTextureScaleOverride) in
+  ResourcePlan, PassGraph and FrameExecutor; gl_TextureMatrix[0] of a vanilla-program draw = the draw's own texture matrix
+  (pipeline/transform/transformer/VanillaTransformer iris_TextureMat, pipeline/programs/ExtendedShader.getUniform with
+  ShaderInstance.setDefaultUniforms TextureMat) in WorldPass, WorldPassGame and FrameExecutor.
+
+Caustica (LGPL-3.0-or-later, per its LICENSE.md; the source file carries no header), https://github.com/ComfyFluffy/Caustica (commit 330acd2d),
+  copyright 2026 ComfyFluffy and contributors. Adapted rt/material/RtLabPbr.java (the LabPBR 1.3 channel decode and the eight
+  conductor complex-IOR rows) into src/main/java/dev/elemore/vulkrow/material/LabPbr.java, with a modification notice in the file header.
+
+Vista (by the author of Vulkrow; licensed to Vulkrow by its author under LGPL-3.0-only, grant of 2026-12-07)
+  Vista's native crate, vulkrow-native/lod (crate vulkrow-lod): src/*.rs: section codec, hashes, hidden-cell pass,
+  downsampling, pack-file store, thread priority. Each file carries an SPDX header.
+  Crates linked: jni 0.21 (MIT OR Apache-2.0), libdeflater 1.22 with libdeflate (Apache-2.0 for the binding, MIT for libdeflate),
+  lz4_flex 0.11 (MIT), and their own dependencies (see vulkrow-native/lod/Cargo.lock and licenses/VULKROW-LOD-CRATES.txt).
+  The optional `seed` cargo feature names modules (vulkrow-native/lod/src/seed/) that are not part of this repository or of any
+  published build: build-lod.sh without --seed and build-windows.sh contain none of them, and the Java side uses its own seed path.
+  Vista's Vulkan LOD renderer and shaders: src/main/java/dev/elemore/vulkrow/lod/render/ (LodRenderer from
+  com.vista.vk.VkLods, LodSlots, LodShaderSource, LodPrograms, LodDriver, LodSession, LodView, Materials, TintProbe), the LOD
+  client, data, network, server and store classes under src/main/java/dev/elemore/vulkrow/lod/ that name Vista in their header,
+  and src/main/resources/assets/vulkrow/shaders/lod/** (Vista's GLSL files). Modified for Vulkrow: Vulkrow's gpu layer instead of
+  the api-4 facade, chunked voxel heap addressing, mapped staging uploads, tsort shared-memory packing, read-only graphics-stage
+  buffers. Each file carries an SPDX header.
+
+Navidson (by the author of Vulkrow; the files below are licensed to Vulkrow by their author under LGPL-3.0-only, grant of
+2026-12-07):
+  LOD vertex decode: src/main/java/dev/elemore/vulkrow/shaderpack/LodPull.java generates the dh_* vertex front end from the
+  quad decode and material classes of Navidson's lib/vista/vertex.glsl and Vulkrow's assets/vulkrow/shaders/lod/lod.vsh. The
+  Distant Horizons-style program and uniform names it serves (dh_terrain, dh_water, dh_shadow, dhProjection, dhDepthTex0 ...) are
+  implemented for interoperability with shader packs only; no Distant Horizons or Iris code is used.
+  Starfield and galaxy: src/main/resources/assets/vulkrow/shaders/nav/sky_stars.glsl ports lib/navidson/starfield.glsl
+  (NvStarLayer, NvGalaxy, NvStarfield, NvCelestialDirection) with the shipped options as constants. Modified for Vulkrow: the
+  base pack's noise-texture lookup is replaced by Vulkrow's own hashed value noise; day/night/rain inputs come from Vulkrow's sky
+  model; the lattice hash is Vulkrow's own (sky_hash.glsl).
+  Outside of Time sky: src/main/resources/assets/vulkrow/shaders/nav/sky_timeline.glsl is lib/navidson/timeline.glsl
+  with lib/navidson/cataclysm.glsl inlined and the NV_TIMELINE_* defaults of lib/shaderSettings/navidson.glsl. Modified for
+  Vulkrow: the base pack's helpers written out, its noise-texture lookups replaced by Vulkrow's own hashed value noise, and the
+  lattice hashes replaced by Vulkrow's own (sky_hash.glsl).
+  Storm fog: src/main/resources/assets/vulkrow/shaders/deferred/storm_apply.frag and
+  src/main/java/dev/elemore/vulkrow/nav/water/StormModel.java port lib/navidson/weather.glsl (NvStormAmount, NvStormFogColor,
+  NvStormFogDensity, NvBlizzardFog, NvStormFog) with the shipped options as constants. Modified for Vulkrow: per-frame terms
+  computed on the CPU, the base pack's ambient / sun light luminances replaced by Vulkrow's own day curves, display-space colours,
+  vanilla's thunder x snowy biome in place of Tempest's snow-here / blizzard-here terms.
+  Fog wall: the NvFogWall term in src/main/resources/assets/vulkrow/shaders/deferred/atmos_apply.frag,
+  src/main/resources/assets/vulkrow/shaders/nav/atmos_march.comp and src/main/java/dev/elemore/vulkrow/nav/atmos/AtmosModel.java
+  ports lib/navidson/fogWall.glsl with the shipped NV_FOG_WALL_SOFTNESS 80 (the wall distance is a Vulkrow setting, off by
+  default). The shafts, light fog and Nether / End haze in the same files are Vulkrow's own.
+  RT look: the thematic grade NvElementGrade (lib/navidson/elemental.glsl: region constants and formula) in
+  src/main/resources/vulkrow/rt/post.comp; the sky multipliers NV_FANTASY_SKY / NV_FANTASY_SUNSET / NV_NIGHT_SKY / NV_NIGHT_LIGHT,
+  the gloom grey-out and the elemental weights and tints in src/main/java/dev/elemore/vulkrow/rt/RtLookModel.java, carried by
+  src/main/java/dev/elemore/vulkrow/rt/RtFrameData.java into src/main/resources/vulkrow/rt/rt_look.glsl (whose sky, waves and
+  cloud-shadow hook are Vulkrow's own).
+Every third-party file copied or translated into this repository keeps its upstream header, carries a "Derived from" or
+  "Modified by Vulkrow contributors" line and is named in this NOTICE.
+Upstream VulkanMod changes after the fork point (LGPL-3.0, same project, xCollateral and contributors), back-ported
+from https://github.com/xCollateral/VulkanMod branch dev (one Vulkrow commit per upstream commit, adapted to 1.21.1):
+  7a1e520 "Add int index type for lines render type": vulkan/memory/buffer/index/AutoIndexBuffer.java (genIntLinesIndices),
+          vulkan/Drawer.java (capacity in vertices).
+  babff0c "Fix memory leak on section upload": render/vertex/TerrainBuilder.java (index realloc field, free),
+          render/vertex/TerrainBufferBuilder.java, render/chunk/build/thread/{ThreadBuilderPack,BuilderResources}.java,
+          render/chunk/build/task/{TaskDispatcher,SortTransparencyTask}.java.
+  e5dad79 "Fix sort task thread race condition bug": render/chunk/build/task/SortTransparencyTask.java (null sort state).
+  45b97c3 "Mitigate translucency sorting issue": render/chunk/WorldRenderer.java (sortTranslucentSections counts only
+          scheduled sorts; Vulkrow keeps vanilla's limit of 15 instead of upstream's 200 non-empty sections).
+  cc5f05e "Fix outline color": mixin/vertex/EntityOutlineGeneratorM.java (outline colour on the fast vertex path).
+  62a5106 "Add another AMD device id" (whitebelyash): vulkan/device/Device.java (vendor 0x1002).
+  13e925f "Add vendor ids for non-PC/exotic vendors" (whitebelyash): vulkan/device/Device.java.
+  2eabf9a "Prevent crash if texture id is invalid": gl/VkGlTexture.java (bindTexture; the 1.21.10 encoder part does not apply).
+  85a3734 "Fix Ctrl+key combos inserting characters in text fields on Wayland" (tmpod): mixin/wayland/KeyboardHandlerM.java
+          (adapted to the 1.21.1 charTyped signature), vulkrow.mixins.json.
+  5a80b35 "Port to 1.21.11" (WorldRenderer hunk only): render/chunk/WorldRenderer.java (no UBO upload/bind for areas that
+          do not draw).
+  e55e432 "Port to 1.21.2" (VRenderSystem.initRenderer hunk only): vulkan/VRenderSystem.java (initial shader colour).
+  1e6db2d "Use device's Vulkan version": vulkan/device/Device.java.
+  00f3013 "Fix 1 leak" (Icyllis Milica): vulkan/shader/Pipeline.java (descriptor set handles in a heap array).
+  397186a "Fix out of stack memory error": vulkan/shader/Pipeline.java (descriptor set layout array off the MemoryStack).
+  6b2db6e "Fix out of stack memory error on layout transitions": render/texture/SpriteUpdateUtil.java.
+
+Fancy World Animations (FWA), https://github.com/maDU59/FancyWorldAnimations (branch 1.21.1, commit 04ee2fb3)
+  Copyright (c) maDU59_ and contributors. MIT License: licenses/FWA-MIT.txt is the project's LICENSE file as published (its
+  copyright line is the template placeholder "<year> <copyright holders>"; this line names the authors).
+  Files adapted (modified, see git history):
+    src/main/java/dev/elemore/vulkrow/anim/DefaultBlacklist.java  <- src/main/resources/assets/fwa/blacklist.json
+      (branch 1.21.1, commit 04ee2fb3): the default mod and block id lists, re-typed as Java data.
+  Nothing else is taken from FWA: the easing curves, pose maths, decider and settings are written fresh for Vulkrow from the
+  observed behaviour (the renderer of FWA is not ported).
+
+Iris pack logic (LGPL-3.0-only), https://github.com/IrisShaders/Iris, branch 1.21.1, commit 12ea3bf1,
+  copyright the Iris contributors (stareval: Kroppeb and the Iris contributors). Vulkrow ports Iris's own
+  pack-loading and pipeline decision code into dev.elemore.vulkrow.shaderpack.iris (used under its LGPL-3.0 licence; Iris LICENSE
+  as received in licenses/LGPL-3.0-Iris.txt). Every file keeps the
+  Iris copyright, names its Iris source path and carries a modification notice; Vulkrow changes are marked "VULKROW:". Not ported:
+  glsl-transformer (AGPL-3.0) and every Iris class built on it (pipeline/transform/**), GL backend classes, Sodium/DH compat.
+  jcpp 1.4.14 (Apache-2.0, https://github.com/shevek/jcpp) is bundled unmodified as a library (licenses/Apache-2.0.txt).
+  Files:
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/DimensionId.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/IdMap.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/ImageInformation.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/LanguageMap.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/ShaderPack.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/programs/ComputeSource.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/programs/ProgramFallbackResolver.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/programs/ProgramSet.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/programs/ProgramSetInterface.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/programs/ProgramSource.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/CloudSetting.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/IndirectPointer.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/PackDirectives.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/PackRenderTargetDirectives.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/PackShadowDirectives.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/ParticleRenderingSettings.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/ProgramDirectives.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/ShaderProperties.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/properties/ShadowCullState.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/texture/CustomTextureData.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/texture/TextureFilteringData.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/texture/TextureStage.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/error/RusticError.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/AbsolutePackPath.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/FileIncludeException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/FileNode.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/IncludeGraph.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/IncludeProcessor.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/include/ShaderPackSourceNames.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/loading/ProgramArrayId.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/loading/ProgramGroup.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/loading/ProgramId.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/BlockEntry.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/BlockRenderType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/Entry.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/LegacyIdMap.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/NamespacedId.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/materialmap/TagEntry.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/BaseOption.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/BooleanOption.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/MergedBooleanOption.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/MergedStringOption.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OptionAnnotatedSource.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OptionLocation.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OptionSet.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OptionTests.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OptionType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/OrderBackedProperties.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/Profile.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/ProfileSet.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/ShaderPackOptions.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/StringOption.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/BooleanParser.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/CommentDirective.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/CommentDirectiveParser.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/ComputeDirectiveParser.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/ConstDirectiveParser.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/DirectiveHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/DispatchingDirectiveHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/parsing/ParsedString.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/GlslCollectingListener.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/JcppProcessor.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/PropertiesCommentListener.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/PropertiesPreprocessor.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/preprocessor/PropertyCollectingListener.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuBooleanOptionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuContainer.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuElementScreen.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuLinkElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuMainElementScreen.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuOptionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuProfileElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuStringOptionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/menu/OptionMenuSubElementScreen.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/values/ImmutableOptionValues.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/values/MutableOptionValues.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/option/values/OptionValues.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/features/FeatureFlags.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/AlphaTestFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/AlphaTest.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/AlphaTests.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/BlendModeFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/BlendMode.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/BlendModeOverride.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/blending/BufferBlendInformation.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/buffer/BuiltShaderStorageInfo.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/buffer/ShaderStorageInfo.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/framebuffer/ViewportData.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/IrisLimits.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/InternalTextureFormat.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/PixelFormat.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/PixelType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/TextureDefinition.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/TextureScaleOverride.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/texture/TextureType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/helpers/OptionalBoolean.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/helpers/StringPair.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/helpers/Tri.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/IrisLogging.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/BiomeCategories.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/BooleanVectorizedFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/IrisFunctions.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/IrisOptions.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/MatrixType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/SmoothFloat.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/VectorConstructor.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/VectorizedFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/parsing/VectorType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/CustomUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/Util.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/AccessibleExpressionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/Element.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/ExpressionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/PriorityOperatorElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/exception/MissingTokenException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/exception/ParseException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/exception/UnexpectedCharacterException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/exception/UnexpectedEndingException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/exception/UnexpectedTokenException.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/expression/BasicVariableExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/expression/CallExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/expression/ConstantExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/expression/Expression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/expression/VariableExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/AbstractTypedFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/B2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/BB2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/BasicFunctionContext.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/F2FFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/F2IFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FF2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FF2FFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FFF2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FFF2FFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FunctionContext.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FunctionResolver.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/FunctionReturn.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/I2FFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/I2IFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/II2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/II2IFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/III2BFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/III2IFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/Type.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/TypedFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/V2FFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/function/V2IFunction.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/BinaryOp.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/OpResolver.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/Parser.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/ParserOptions.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/StringReader.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/Tokenizer.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/parser/UnaryOp.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/resolver/ExpressionResolver.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/token/BinaryOperatorToken.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/token/IdToken.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/token/NumberToken.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/token/Token.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/token/UnaryOperatorToken.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/AccessExpressionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/BinaryExpressionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/FunctionCall.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/UnaryExpressionElement.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/partial/PartialBinaryExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/partial/PartialExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/stareval/element/tree/partial/UnfinishedArgsExpression.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/GlVersion.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/state/ValueUpdateNotifier.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/BooleanUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/DynamicLocationalUniformHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/DynamicUniformHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/FloatSupplier.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/FloatUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/IntUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/LocationalUniformHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/MatrixFromFloatArrayUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/MatrixUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/UniformHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Uniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/UniformType.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/UniformUpdateFrequency.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector2IntegerJomlUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector2Uniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector3IntegerUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector3Uniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector4ArrayUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector4IntegerJomlUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/uniform/Vector4Uniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/transform/line/LineTransform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/transform/StringTransformations.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shaderpack/transform/Transformations.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/BooleanCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/CachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Float2VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Float3VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Float4MatrixCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Float4VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/FloatCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Int2VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/Int3VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/IntCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/cached/VectorCachedUniform.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/custom/CustomUniformFixedInputUniformsHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/SystemTimeUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shadows/ShadowMatrices.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/pathways/colorspace/ColorSpace.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/CelestialUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/WorldTimeUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/ViewportUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/CommonUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/MatrixUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/FogUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/IrisExclusiveUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/IdMapUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/BiomeUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/FrameUpdateNotifier.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/transforms/SmoothedFloat.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/transforms/SmoothedVec2f.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/state/FogMode.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/shadows/ShadowRenderer.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/sampler/SamplerHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/image/ImageHolder.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/gl/program/ProgramSamplers.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/samplers/IrisSamplers.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/samplers/IrisImages.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/samplers/SamplerPlan.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/uniforms/IrisTimeUniforms.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/IrisPackLoader.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/iris/pipeline/IrisPlan.java
+  src/main/java/dev/elemore/vulkrow/shaderpack/IrisGlsl.java

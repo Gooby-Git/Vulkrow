@@ -1,0 +1,189 @@
+#version 450
+// light.resolve, one compute pass at render res writing the scene-referred light of every G-buffer texel
+// into world.hdr (RGBA16F; a = 1 where the G-buffer covers the pixel, 0 elsewhere). Replaces the earlier ADD + SUBTRACT
+// display-space delta draws with one HDR evaluation (no UNORM clamp, no second draw):
+//   rad = lin(albedo) x (E_sun + E_sky + E_block + E_gi), emissive texels at least lin(albedo) x emissive gain
+//   E_sun   = sunE x max(N.sun, 0) x shadow x smoothstep(0.3, 0.9, sky)
+//   E_sky   = (skyE x (0.6 + 0.4 N.y) + ground bounce x (0.5 - 0.5 N.y)) x sky^2 x ao   (light_common.glsl ambientE)
+//   E_block = curve(max(block x 15, volume level x 15 + boost)) x intensity x tint (vanilla warm colour pulled toward the volume's hue)
+//   E_gi    = gi (half res, bilinear) x strength x ao
+// Inputs: navWU[0..2] compact G-buffer words, navW[0] depth, navW[1] shadow mask (r sun visibility, g AO), navW[2] gi;
+// (spec 3 SSR: ssr.refl bound at navW[4]; without it the water reflects the sky map only)
+// navWB[0..1] light volume. Specs: 0 GI on, 1 shadow mask present, 2 WATER. CPU twin nav.light.ResolveModel.
+// where the translucent word is a water material (navWU[3], set navWB[2]) the pixel becomes the water
+// seen from above: under = floor light x T + body x (1 - T), T = exp(-extinction x path in the water), body = single-scatter
+// albedo x the light at the surface; out = mix(under, reflection, Fresnel) + sun glint x Fresnel. Reflection = ssr.refl
+// (navW[4], half res, bilinear over water texels), else the sky octa map (navW[5]). navW[3] = depth after the translucent layer.
+// CPU twin nav.water.WaterLightModel.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int GI = 1;
+layout(constant_id = 1) const int SHADOW = 1;
+layout(constant_id = 2) const int WATER = 0;
+layout(constant_id = 3) const int SSR = 1;
+// the water-only resolve at AFTER_TRANSLUCENT. The floor is the picture after the
+// entities (navW[2]: the colour snapshot, display-referred RGBA8 decoded to H), at navW[0] = the depth after the entities, so a
+// submerged entity is the floor its water shades; every pixel that is not water seen from above writes (0, 0, 0, 0).
+layout(constant_id = 4) const int FLOOR = 0;
+// the light of what drew over the opaque terrain after its
+// phase (entities, block entities), as a factor on their forward colour (their albedo is unknown): navW[0] = the depth after
+// the entities, navW[1] = shadow.entityMask (r = sun visibility; SHADOW = 0: lit), navW[2] = the colour snapshot after the
+// terrain composite, navW[3] = the opaque depth. Normal from the depth (per axis the nearer neighbour); sky light = the texel
+// behind (open sky without one); block light = the volume at the point. f = E / E0 per channel, E = this model (sun x
+// visibility, sky, the volume's hued block light with its boost), E0 = the same point as vanilla lights it (no shadow,
+// vanilla's warm block colour, no boost); out = colour x f^(1/2.2), premultiplied with a = 1 (0 elsewhere) -> navWOutF16[0]
+// (RGBA16F: one storage alias per shader).
+// CPU twin nav.NortModel.entityFactor.
+// the light block's frame.w = 1 in a plan with coloured translucent shadows: the mask carries the sun's
+// transmission (r, b, a = vis x T; g AO) and the ENTITY spec reads shadow.tintAt (rgb T at the entity) at navW[4].
+layout(constant_id = 5) const int ENTITY = 0;
+#include "light_common.glsl"
+#include "water_light.glsl"
+
+vec3 giAt(vec2 p) { // bilinear of the half-res gi at full-res pixel centre p
+    vec2 g = (p + 0.5) * L.size.zw / L.size.xy - 0.5;
+    ivec2 i = ivec2(floor(g));
+    vec2 f = g - vec2(i);
+    ivec2 m = ivec2(L.size.zw) - 1;
+    vec3 a = texelFetch(navW[2], clamp(i, ivec2(0), m), 0).rgb, b = texelFetch(navW[2], clamp(i + ivec2(1, 0), ivec2(0), m), 0).rgb;
+    vec3 c = texelFetch(navW[2], clamp(i + ivec2(0, 1), ivec2(0), m), 0).rgb, d = texelFetch(navW[2], clamp(i + ivec2(1, 1), ivec2(0), m), 0).rgb;
+    return max(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), vec3(0.0));
+}
+
+// bilinear of the half-res reflection over water texels only (a = 1); false when no neighbour is water
+bool reflAt(vec2 p, out vec3 o) {
+    vec2 g = p * L.size.zw / L.size.xy; // ssr.trace traced half texel h at render pixel 2h
+    ivec2 i = ivec2(floor(g));
+    vec2 f = g - vec2(i);
+    ivec2 m = ivec2(L.size.zw) - 1;
+    vec4 a = texelFetch(navW[4], clamp(i, ivec2(0), m), 0), b = texelFetch(navW[4], clamp(i + ivec2(1, 0), ivec2(0), m), 0);
+    vec4 c = texelFetch(navW[4], clamp(i + ivec2(0, 1), ivec2(0), m), 0), d = texelFetch(navW[4], clamp(i + ivec2(1, 1), ivec2(0), m), 0);
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y) * a.a, f.x * (1.0 - f.y) * b.a, (1.0 - f.x) * f.y * c.a, f.x * f.y * d.a);
+    float s = w.x + w.y + w.z + w.w;
+    o = s > 1e-4 ? (a.rgb * w.x + b.rgb * w.y + c.rgb * w.z + d.rgb * w.w) / s : vec3(0.0);
+    return s > 1e-4;
+}
+
+// the water seen from above at pixel p; rad = the lit floor (valid) behind it
+vec3 waterShade(ivec2 p, uint tw, bool valid, vec3 floorPos, vec3 rad, float floorSky, vec3 eBlk) {
+    vec3 pw = worldAt(vec2(p), texelFetch(navW[3], p, 0).r);
+    vec3 g = unoct8(tw & 0xFFFFu), n = waterNormal(pw, g), v = normalize(pw);
+    float path = valid ? max(length(floorPos) - length(pw), 0.0) : 1e4;
+    float skyS = valid ? clamp(floorSky + max(pw.y - floorPos.y, 0.0) / 15.0, 0.0, 1.0) : 1.0;
+    vec3 tr = exp(-L.water0.rgb * min(path, 1e4));
+    float lit = smoothstep(0.3, 0.9, skyS);
+    vec3 body = L.water1.rgb * (L.skyE.rgb * skyS * skyS + L.sunE.rgb * max(L.sunDir.y, 0.0) * 0.5 * lit + eBlk);
+    vec3 under = rad * tr + body * (1.0 - tr);
+    vec3 r = reflect(v, n);
+    if (g.y > 0.9) r = normalize(vec3(r.x, max(r.y, 0.02), r.z));
+    vec3 refl;
+    if (SSR == 0 || !reflAt(vec2(p), refl)) refl = skyH(navW[5], r) * smoothstep(0.2, 0.8, skyS);
+    float F = waterFresnel(dot(-v, n));
+    vec3 glint = L.sunE.rgb * pow(max(dot(r, L.sunDir.xyz), 0.0), 900.0) * 25.0 * lit;
+    return mix(under, refl, F) + glint * F;
+}
+
+vec3 entityStep(ivec2 q, ivec2 p, vec3 pos) {
+    float d = texelFetch(navW[0], q, 0).r;
+    if (q == p || d == L.frame.z) return vec3(1e9);
+    return worldAt(vec2(q), d) - pos;
+}
+
+void entityMain(ivec2 p) {
+    float d = texelFetch(navW[0], p, 0).r, d0 = texelFetch(navW[3], p, 0).r;
+    vec3 pos = worldAt(vec2(p), d);
+    if (d == L.frame.z || !(d0 == L.frame.z || dot(pos, pos) < dot(worldAt(vec2(p), d0), worldAt(vec2(p), d0)) * 0.9999)) {
+        imageStore(navWOutF16[0], p, vec4(0.0));
+        return;
+    }
+    ivec2 m = ivec2(L.size.xy) - 1;
+    vec3 ax = entityStep(min(p + ivec2(1, 0), m), p, pos), bx = -entityStep(max(p - ivec2(1, 0), ivec2(0)), p, pos);
+    vec3 ay = entityStep(min(p + ivec2(0, 1), m), p, pos), by = -entityStep(max(p - ivec2(0, 1), ivec2(0)), p, pos);
+    vec3 dx = dot(ax, ax) <= dot(bx, bx) ? ax : bx, dy = dot(ay, ay) <= dot(by, by) ? ay : by;
+    vec3 n = cross(dx, dy);
+    float l = length(n);
+    n = l > 1e-12 && dot(dx, dx) < 1e10 && dot(dy, dy) < 1e10 ? n / l : -normalize(pos);
+    if (dot(n, pos) > 0.0) n = -n;
+    uint w0 = texelFetch(navWU[0], p, 0).r, w1 = texelFetch(navWU[1], p, 0).r;
+    float sky = ((w0 >> 24) & GB_VALID) != 0u ? float(w1 >> 24) / 255.0 : 1.0;
+    float vis = SHADOW != 0 ? texelFetch(navW[1], p, 0).r : 1.0;
+    vec3 vt = vec3(vis);
+    if (L.frame.w > 0.5) vt *= texelFetch(navW[4], p, 0).rgb; // shadow.tintAt (the sun through glass / water)
+    float boost;
+    vec4 v = volumeAt(pos + n * 0.5, boost);
+    float le = v.a > 0.0 ? clamp(v.a * 15.0 + boost, 0.0, 15.0) : 0.0, le0 = v.a * 15.0;
+    vec3 eSun = L.sunE.rgb * max(dot(n, L.sunDir.xyz), 0.0) * smoothstep(0.3, 0.9, sky);
+    vec3 eSky = ambientE(sky, 1.0, n);
+    vec3 E = eSun * vt + eSky + curveAt(le) * L.blockE.w * blockTint(v.a, v);
+    vec3 E0 = eSun + eSky + curveAt(le0) * L.blockE.w * blockTint(v.a, vec4(0.0));
+    vec3 f = vec3(E0.r > 1e-3 ? E.r / E0.r : 1.0, E0.g > 1e-3 ? E.g / E0.g : 1.0, E0.b > 1e-3 ? E.b / E0.b : 1.0);
+    vec3 c = texelFetch(navW[2], p, 0).rgb * pow(clamp(f, vec3(0.0), vec3(4.0)), vec3(1.0 / 2.2));
+    imageStore(navWOutF16[0], p, vec4(min(c, vec3(1.0)), 1.0));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(L.size.x) || p.y >= int(L.size.y)) return;
+    if (ENTITY != 0) {
+        entityMain(p);
+        return;
+    }
+    uint w0 = texelFetch(navWU[0], p, 0).r, w1 = texelFetch(navWU[1], p, 0).r, w2 = texelFetch(navWU[2], p, 0).r;
+    uint flags = w0 >> 24;
+    uint tw = WATER != 0 ? texelFetch(navWU[3], p, 0).r : 0u;
+    bool water = WATER != 0 && isWater(tw);
+    if (FLOOR != 0) {
+        if (!water) {
+            imageStore(navWOutF16[0], p, vec4(0.0));
+            return;
+        }
+        float df = texelFetch(navW[0], p, 0).r;
+        bool fl = df != L.frame.z; // the sky depth = no floor (no unprojection to inf; twin LightWaterModel)
+        vec3 fp = fl ? worldAt(vec2(p), df) : vec3(0.0), pwf = worldAt(vec2(p), texelFetch(navW[3], p, 0).r);
+        if (fl && dot(fp, fp) < dot(pwf, pwf) * 0.9999) { // opaque or an entity in front of the water surface: not ours
+            imageStore(navWOutF16[0], p, vec4(0.0));
+            return;
+        }
+        vec3 c = pow(clamp(texelFetch(navW[2], p, 0).rgb, vec3(0.0), vec3(0.999)), vec3(2.2)); // post_grade's decode
+        vec3 fr = -log(vec3(1.0) - c);
+        bool fv = (flags & GB_VALID) != 0u;
+        float fsky = fv ? float(w1 >> 24) / 255.0 : 1.0;
+        vec3 fBlk = vec3(0.0);
+        if (fv && fl) {
+            float fb, fblk = float((w2 >> 16) & 255u) / 255.0;
+            vec4 fvv = volumeAt(fp + unoct12(w0 & 0xFFFFFFu) * 0.5, fb);
+            float fle = max(fblk * 15.0, fvv.a > 0.0 ? clamp(fvv.a * 15.0 + fb, 0.0, 15.0) : 0.0);
+            fBlk = curveAt(fle) * L.blockE.w * blockTint(fblk, fvv);
+        }
+        imageStore(navWOutF16[0], p, vec4(clamp(waterShade(p, tw, fl, fp, fr, fsky, fBlk), vec3(0.0), vec3(60000.0)), 1.0));
+        return;
+    }
+    if ((flags & GB_VALID) == 0u) {
+        imageStore(navWOutF16[0], p, water ? vec4(clamp(waterShade(p, tw, false, vec3(0.0), vec3(0.0), 1.0, vec3(0.0)), vec3(0.0), vec3(60000.0)), 1.0)
+                                           : vec4(0.0));
+        return;
+    }
+    float d = texelFetch(navW[0], p, 0).r;
+    vec3 pos = worldAt(vec2(p), d);
+    vec3 n = unoct12(w0 & 0xFFFFFFu);
+    vec3 alb = lin3(vec3(float(w1 & 255u), float((w1 >> 8) & 255u), float((w1 >> 16) & 255u)) / 255.0);
+    float sky = float(w1 >> 24) / 255.0, blk = float((w2 >> 16) & 255u) / 255.0;
+    vec4 sm4 = SHADOW != 0 ? texelFetch(navW[1], p, 0) : vec4(1.0);
+    vec2 sm = sm4.rg;
+    vec3 sunVis = L.frame.w > 0.5 ? vec3(sm4.r, sm4.b, sm4.a) : vec3(sm4.r); // tinted mask (r g b = vis x T in r b a)
+    float ao = mix(1.0, sm.g, L.look.w);
+    float boost;
+    vec4 v = volumeAt(pos + n * 0.5, boost);
+    float le = max(blk * 15.0, v.a > 0.0 ? clamp(v.a * 15.0 + boost, 0.0, 15.0) : 0.0);
+    vec3 eBlk = curveAt(le) * L.blockE.w * blockTint(blk, v);
+    vec3 eSun = L.sunE.rgb * max(dot(n, L.sunDir.xyz), 0.0) * sunVis * smoothstep(0.3, 0.9, sky);
+    vec3 eSky = ambientE(sky, ao, n);
+    vec3 eGi = GI != 0 ? giAt(vec2(p)) * L.look.y * ao : vec3(0.0);
+    vec3 rad = alb * (eSun + eSky + eBlk + eGi);
+    if ((flags & GB_EMISSIVE) != 0u) rad = max(rad, alb * L.look.z);
+    if (water) {
+        vec3 pwc = worldAt(vec2(p), texelFetch(navW[3], p, 0).r);
+        if (dot(pos, pos) >= dot(pwc, pwc) * 0.9999) rad = waterShade(p, tw, true, pos, rad, sky, eBlk); // else opaque in front
+    }
+    rad = clamp(rad, vec3(0.0), vec3(60000.0));
+    imageStore(navWOutF16[0], p, vec4(rad, 1.0));
+}

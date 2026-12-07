@@ -1,0 +1,200 @@
+#version 450
+// shadow.resolve, half render res. Per half-res texel (the top-left render pixel of its 2 x 2 block):
+//   r = sun visibility: cascade by view distance (blend in the last 12 % of a split), normal offset by the cascade texel,
+//       PCSS (12-tap blocker search on a Vogel disc, penumbra = (receiver - mean blocker) x depth range x light tangent,
+//       16-tap PCF of bilinear-weighted 2 x 2 gathers) or fixed-radius PCF, every compare against the receiver PLANE (depth
+//       slope from the normal: wide kernels on tilted ground do not self-shadow); x screen-space contact shadow toward the light
+//   g = ambient occlusion: 8 normal-oriented hemisphere samples projected onto the depth (1 = open)
+//   b = view distance (the upsample's depth weight), a = N.L (the upsample keeps lit and unlit faces apart); b = -1: no G-buffer
+// Inputs: navW[0] depth after the opaque terrain, navW[1..4] cascades 0..3, navWU[0] G-buffer word 0 -> navWOutF16[0].
+// Specs: 0 PCSS, 1 contact shadows, 2 AO. Loops are bounded by literals. CPU twin nav.shadow.ShadowModel.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int PCSS = 1;
+layout(constant_id = 1) const int CONTACT = 1;
+layout(constant_id = 2) const int AO = 1;
+// the sun visibility of what drew over the opaque terrain after
+// its phase (entities, block entities). navW[0] = the depth after the entities, navW[5] = the opaque depth; the normal comes
+// from the depth (per axis the nearer neighbour). -> navWOutF16[0] (one storage alias per shader: a second, rgba8 one would be
+// statically used with the wrong view format): r = visibility (1 elsewhere), g = 1 on those pixels.
+layout(constant_id = 3) const int ENTITY = 0;
+#include "shadow_common.glsl"
+
+vec4 gatherC(int c, vec2 uv) { // literal indices only (no dynamic indexing features)
+    if (c == 0) return textureGather(navW[1], uv);
+    if (c == 1) return textureGather(navW[2], uv);
+    if (c == 2) return textureGather(navW[3], uv);
+    return textureGather(navW[4], uv);
+}
+
+// bilinear-weighted 2 x 2 depth comparison around uv: 1 = lit (map depth >= the receiver plane at that texel's centre).
+// grad: the receiver plane's depth change per uv unit, so a tilted receiver never shadows itself across a wide kernel.
+float tap(int c, vec2 uv, float z, vec2 grad) {
+    float size = S.cinfo[c].w;
+    vec2 f = fract(uv * size - 0.5), g = grad / size;
+    vec4 zz = z + vec4(dot(g, vec2(-f.x, 1.0 - f.y)), dot(g, vec2(1.0 - f.x, 1.0 - f.y)), dot(g, vec2(1.0 - f.x, -f.y)), dot(g, -f));
+    vec4 lit = step(zz, gatherC(c, uv));
+    return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
+}
+
+// visibility in cascade c, or -1 when the receiver is outside the map
+float cascadeVis(int c, vec3 pos, vec3 n, float nl, float rot) {
+    float tex = S.cinfo[c].x, range = S.cinfo[c].y, size = S.cinfo[c].w;
+    float cosT = clamp(nl, 1e-3, 1.0);
+    float slope = min(3.0, sqrt(1.0 - cosT * cosT) / cosT);
+    mat4 M = S.cascade[c];
+    vec4 s = M * vec4(pos + n * (tex * (0.5 + 0.5 * slope)), 1.0);
+    vec2 uv = s.xy * 0.5 + 0.5;
+    float z = s.z - 0.5 * tex / range;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || z >= 1.0) return -1.0;
+    // receiver plane (rows of M: right / r, up / r, light direction / range): dz per uv on the surface, clamped near grazing
+    vec3 r0 = vec3(M[0][0], M[1][0], M[2][0]), r1 = vec3(M[0][1], M[1][1], M[2][1]), r2 = vec3(M[0][2], M[1][2], M[2][2]);
+    float nz = min(dot(n, r2), -0.2 * length(r2));
+    float gmax = 3.0 * tex / range * size;
+    vec2 grad = clamp(-2.0 * vec2(dot(n, r0) / dot(r0, r0), dot(n, r1) / dot(r1, r1)) * dot(r2, r2) / nz, vec2(-gmax), vec2(gmax));
+    float radius = S.look.w;
+    if (PCSS != 0) {
+        float search = clamp(S.look.y * 48.0 / tex, 1.5, 16.0), eps = 1.5 * tex / range;
+        float sum = 0.0, cnt = 0.0;
+        for (int i = 0; i < 12; i++) {
+            vec2 o = vogel(i, 12, rot) * (search / size);
+            float zt = z + dot(grad, o);
+            vec4 d = gatherC(c, uv + o);
+            vec4 b = step(d, vec4(zt - eps));
+            sum += dot(vec4(zt) - d, b);
+            cnt += b.x + b.y + b.z + b.w;
+        }
+        if (cnt < 0.5) return 1.0;
+        radius = clamp(sum / cnt * range * S.look.y / tex, 1.0, 16.0);
+    }
+    int taps = clamp(int(S.look.z), 1, 16);
+    float v = 0.0;
+    for (int i = 0; i < 16; i++) {
+        if (i >= taps) break;
+        vec2 o = vogel(i, taps, rot) * (radius / size);
+        v += tap(c, uv + o, z + dot(grad, o), grad);
+    }
+    return v / float(taps);
+}
+
+float sunVis(vec3 pos, vec3 n, float nl, float dist, float rot) {
+    int count = clamp(int(S.look.x), 1, 4);
+    for (int c = 0; c < 4; c++) {
+        if (c >= count) break;
+        float far = S.cinfo[c].z;
+        if (dist > far) continue;
+        float v = cascadeVis(c, pos, n, nl, rot);
+        if (v < 0.0) continue;
+        float near = c == 0 ? 0.0 : S.cinfo[c - 1].z;
+        float t = (dist - near) / max(far - near, 1e-3);
+        if (t > 0.88 && c + 1 < count) { // blend band: no seam where the texel size steps
+            float v2 = cascadeVis(c + 1, pos, n, nl, rot);
+            if (v2 >= 0.0) v = mix(v, v2, smoothstep(0.88, 1.0, t));
+        } else if (c + 1 == count) v = mix(v, 1.0, smoothstep(0.9, 1.0, t)); // fade out at the end of the last map
+        return v;
+    }
+    return 1.0;
+}
+
+// contact shadow: a short ray toward the light through the depth (blocks the light behind detail the maps cannot resolve)
+float contactShadow(vec3 pos, vec3 n, float dist, float jitter) {
+    if (S.contact.x <= 0.0 || dist > S.contact.w) return 1.0;
+    float len = S.contact.y * (1.0 + dist * 0.02);
+    vec3 start = pos + n * (0.02 + 0.004 * dist);
+    float eps = 0.015 + 0.006 * dist, occ = 0.0;
+    for (int i = 0; i < 12; i++) {
+        float t = (float(i) + 0.5 + jitter) / 12.0;
+        vec3 q = start + S.sunDir.xyz * (len * t * t);
+        vec4 c = S.viewProj * vec4(q, 1.0);
+        if (c.w <= 0.0) break;
+        vec2 ndc = c.xy / c.w;
+        if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) break;
+        vec2 px = min(floor((ndc * 0.5 + 0.5) * S.size.xy), S.size.xy - 1.0);
+        float d = texelFetch(navW[0], ivec2(px), 0).r;
+        if (d == S.viewFwd.w) continue;
+        float behind = dot(q, S.viewFwd.xyz) - dot(worldAt(px, d), S.viewFwd.xyz);
+        if (behind > eps && behind < S.contact.z + eps) occ = max(occ, 1.0 - t);
+    }
+    return 1.0 - S.contact.x * occ * smoothstep(S.contact.w, S.contact.w * 0.6, dist);
+}
+
+// normal-oriented hemisphere obscurance: 8 samples within ao.x blocks, occluded where the depth is in front of the sample
+float ambientOcclusion(vec3 pos, vec3 n, float dist, float rot) {
+    vec3 t = normalize(cross(n, abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(n, t);
+    float R = S.ao.x, occ = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 o = vogel(i, 8, rot);
+        float s = R * mix(0.25, 1.0, (float(i) + 0.5) / 8.0);
+        vec3 q = pos + n * (0.05 + sqrt(max(0.0, 1.0 - dot(o, o))) * s) + (t * o.x + b * o.y) * s;
+        vec4 c = S.viewProj * vec4(q, 1.0);
+        if (c.w <= 0.0) continue;
+        vec2 ndc = c.xy / c.w;
+        if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) continue;
+        vec2 px = min(floor((ndc * 0.5 + 0.5) * S.size.xy), S.size.xy - 1.0);
+        float d = texelFetch(navW[0], ivec2(px), 0).r;
+        if (d == S.viewFwd.w) continue;
+        float sz = dot(worldAt(px, d), S.viewFwd.xyz), qz = dot(q, S.viewFwd.xyz);
+        if (sz < qz - 0.02) occ += clamp(R / max(abs(dist - sz), 1e-3), 0.0, 1.0);
+    }
+    return 1.0 - occ / 8.0 * (1.0 - smoothstep(S.ao.y * 0.7, S.ao.y, dist));
+}
+
+// the step from pos to the depth at q (a huge step when q is sky or q == pos's own pixel clamped at the image edge)
+vec3 entityStep(ivec2 q, ivec2 p, vec3 pos) {
+    float d = texelFetch(navW[0], q, 0).r;
+    if (q == p || d == S.viewFwd.w) return vec3(1e9);
+    return worldAt(vec2(q), d) - pos;
+}
+
+void entityMain() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(S.size.x) || p.y >= int(S.size.y)) return;
+    float d = texelFetch(navW[0], p, 0).r, d0 = texelFetch(navW[5], p, 0).r;
+    vec3 pos = worldAt(vec2(p), d);
+    // nearer than the opaque depth (positions, not depths: either convention), or in front of the sky
+    if (d == S.viewFwd.w || !(d0 == S.viewFwd.w || dot(pos, pos) < dot(worldAt(vec2(p), d0), worldAt(vec2(p), d0)) * 0.9999)) {
+        imageStore(navWOutF16[0], p, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    ivec2 m = ivec2(S.size.xy) - 1;
+    vec3 ax = entityStep(min(p + ivec2(1, 0), m), p, pos), bx = -entityStep(max(p - ivec2(1, 0), ivec2(0)), p, pos);
+    vec3 ay = entityStep(min(p + ivec2(0, 1), m), p, pos), by = -entityStep(max(p - ivec2(0, 1), ivec2(0)), p, pos);
+    vec3 dx = dot(ax, ax) <= dot(bx, bx) ? ax : bx, dy = dot(ay, ay) <= dot(by, by) ? ay : by;
+    vec3 n = cross(dx, dy);
+    float l = length(n);
+    n = l > 1e-12 && dot(dx, dx) < 1e10 && dot(dy, dy) < 1e10 ? n / l : -normalize(pos);
+    if (dot(n, pos) > 0.0) n = -n;
+    float dist = dot(pos, S.viewFwd.xyz), nl = dot(n, S.sunDir.xyz), rot = ign(vec2(p));
+    float vis = 0.0;
+    if (S.sunDir.w > 0.0 && nl > 0.0) {
+        vis = sunVis(pos, n, nl, dist, rot);
+        if (CONTACT != 0 && vis > 0.0) vis *= contactShadow(pos, n, dist, rot);
+    }
+    imageStore(navWOutF16[0], p, vec4(vis, 1.0, 0.0, 1.0));
+}
+
+void main() {
+    if (ENTITY != 0) {
+        entityMain();
+        return;
+    }
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy);
+    if (h.x >= int(S.size.z) || h.y >= int(S.size.w)) return;
+    ivec2 p = min(h * 2, ivec2(S.size.xy) - 1);
+    uint w0 = texelFetch(navWU[0], p, 0).r;
+    if (((w0 >> 24) & GB_VALID) == 0u) {
+        imageStore(navWOutF16[0], h, vec4(1.0, 1.0, -1.0, 0.0));
+        return;
+    }
+    float d = texelFetch(navW[0], p, 0).r;
+    vec3 pos = worldAt(vec2(p), d);
+    vec3 n = unoct12(w0 & 0xFFFFFFu);
+    float dist = dot(pos, S.viewFwd.xyz), nl = dot(n, S.sunDir.xyz), rot = ign(vec2(h));
+    float vis = 0.0;
+    if (S.sunDir.w > 0.0 && nl > 0.0) {
+        vis = sunVis(pos, n, nl, dist, rot);
+        if (CONTACT != 0 && vis > 0.0) vis *= contactShadow(pos, n, dist, rot);
+    }
+    float ao = AO != 0 ? ambientOcclusion(pos, n, dist, rot) : 1.0;
+    imageStore(navWOutF16[0], h, vec4(vis, ao, dist, nl));
+}

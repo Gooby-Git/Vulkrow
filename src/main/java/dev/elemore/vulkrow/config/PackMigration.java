@@ -1,0 +1,165 @@
+package dev.elemore.vulkrow.config;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.vulkanmod.config.Config;
+
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
+
+/**
+ * One-time seeding of Vulkrow's options from the renderer, shader-loader and leaf-culling option files other mods left in
+ * the pack's config folder (they still describe what the pack looked like).
+ * Runs only when config/vulkrow.json does not exist yet. The old files are read, never changed. A value is only carried over
+ * when the option is still at its default after the VulkanMod migration, so a value the user set in
+ * vulkanmod_settings.json wins over the older renderer option file (builderThreads is the only overlap).
+ */
+public final class PackMigration {
+    private PackMigration() {}
+
+    // Functional: the file names other mods write into config/ (read-only migration input; renaming would stop the migration).
+    public static final String RENDERER_OPTIONS_FILE = "sodium-options.json";
+    public static final String RENDERER_EXTRA_OPTIONS_FILE = "sodium-extra-options.json";
+
+    public static void apply(Path dir, Config c, List<String> log) {
+        rendererOptions(dir.resolve(RENDERER_OPTIONS_FILE), c, log);
+        rendererExtraOptions(dir.resolve(RENDERER_EXTRA_OPTIONS_FILE), c, log);
+        iris(dir.resolve("iris.properties"), c, log);
+        cullFewerLeaves(dir.resolve("cull-fewer-leaves.toml"), c, log);
+        fwa(dir.resolve("fwa.json"), c, log);
+    }
+
+    /**
+     * Fancy World Animations' config/fwa.json (values are strings) seeds the Animations tab with the two radii
+     * (imported values win over Vulkrow's defaults). Run once: on the first run and for an vulkrow.json that has no animation keys
+     * yet. The old file is read, never changed. lantern_state / chain_state are NOT imported:
+     * lantern and chain swinging default ON in Vulkrow, and the pack's fwa.json (both false) would have turned them off.
+     */
+    public static void fwa(Path f, Config c, List<String> log) {
+        JsonObject j = readJson(f, log);
+        if (j == null) return;
+        Integer d = intOf(j, "animation_render_distance");
+        if (d != null) { c.animDistance = Math.max(8, Math.min(128, d)); log.add("fwa animation_render_distance " + d + " -> animDistance " + c.animDistance); }
+        d = intOf(j, "infinite_animation_render_distance");
+        if (d != null) { c.animPermanentDistance = Math.max(8, Math.min(128, d)); log.add("fwa infinite_animation_render_distance " + d + " -> animPermanentDistance " + c.animPermanentDistance); }
+    }
+
+    private static Integer intOf(JsonObject j, String k) {
+        JsonElement e = j.get(k);
+        if (e == null || e.isJsonNull()) return null;
+        try { return (int) Math.round(Double.parseDouble(e.getAsString().trim())); } catch (RuntimeException x) { return null; }
+    }
+
+    private static JsonObject readJson(Path f, List<String> log) {
+        if (!Files.isRegularFile(f)) return null;
+        try {
+            return JsonParser.parseString(Files.readString(f, StandardCharsets.UTF_8)).getAsJsonObject();
+        } catch (IOException | RuntimeException e) {
+            log.add("could not read " + f.getFileName() + ": " + e);
+            return null;
+        }
+    }
+
+    private static JsonElement path(JsonObject o, String... keys) {
+        JsonElement e = o;
+        for (String k : keys) {
+            if (e == null || !e.isJsonObject()) return null;
+            e = e.getAsJsonObject().get(k);
+        }
+        return e == null || e.isJsonNull() ? null : e;
+    }
+
+    private static void rendererOptions(Path f, Config c, List<String> log) {
+        JsonObject j = readJson(f, log);
+        if (j == null) return;
+        JsonElement e = path(j, "quality", "leaves_quality");
+        if (e != null) {
+            try {
+                c.leavesQuality = VulkrowOptions.LeavesQuality.valueOf(e.getAsString().toUpperCase(Locale.ROOT)).name();
+                log.add("leaves_quality -> leavesQuality " + c.leavesQuality);
+            } catch (RuntimeException x) { log.add("leaves_quality unreadable: " + e); }
+        }
+        e = path(j, "quality", "enable_vignette");
+        if (e != null) { c.enableVignette = e.getAsBoolean(); log.add("enable_vignette -> enableVignette " + c.enableVignette); }
+        e = path(j, "performance", "chunk_builder_threads");
+        if (e != null && c.builderThreads == 0) {
+            int n = Math.max(0, Math.min(Math.max(1, Runtime.getRuntime().availableProcessors() - 1), e.getAsInt()));
+            c.builderThreads = n;
+            log.add("chunk_builder_threads " + e.getAsInt() + " -> builderThreads " + n);
+        }
+        e = path(j, "performance", "chunk_build_defer_mode");
+        if (e != null) {
+            try {
+                c.chunkBuildDeferMode = VulkrowOptions.DeferMode.valueOf(e.getAsString().toUpperCase(Locale.ROOT)).name();
+                log.add("chunk_build_defer_mode -> chunkBuildDeferMode " + c.chunkBuildDeferMode);
+            } catch (RuntimeException x) { log.add("chunk_build_defer_mode unreadable: " + e); }
+        }
+    }
+
+    private static void rendererExtraOptions(Path f, Config c, List<String> log) {
+        JsonObject j = readJson(f, log);
+        if (j == null) return;
+        JsonElement e = path(j, "extra_settings", "show_fps");
+        if (e != null) { VulkrowOptions.migrateShowFps(c, e.getAsBoolean(), log); log.add("(from " + RENDERER_EXTRA_OPTIONS_FILE + " show_fps)"); }
+        e = path(j, "render_settings", "fog_settings", "atmospheric", "distance_chunks");
+        if (e != null) {
+            int n = e.getAsInt();
+            c.fogDistanceChunks = Math.max(-1, n);
+            log.add("atmospheric.distance_chunks " + n + " -> fogDistanceChunks " + c.fogDistanceChunks
+                    + " (per-dimension overrides are not carried over)");
+        }
+    }
+
+    private static void iris(Path f, Config c, List<String> log) {
+        if (!Files.isRegularFile(f)) return;
+        try {
+            Properties p = new Properties();
+            p.load(new StringReader(Files.readString(f, StandardCharsets.UTF_8)));
+            String pack = p.getProperty("shaderPack");
+            if (pack != null && !pack.isBlank()) {
+                c.shaderPack = pack.trim();
+                // Iris's own default for enableShaders is true.
+                c.shadersEnabled = Boolean.parseBoolean(p.getProperty("enableShaders", "true").trim());
+                log.add("iris shaderPack -> shaderPack " + c.shaderPack + ", shadersEnabled " + c.shadersEnabled);
+            }
+        } catch (IOException | RuntimeException e) {
+            log.add("could not read iris.properties: " + e);
+        }
+    }
+
+    /** Minimal reader for the flat "key = value" TOML of Cull Fewer Leaves (comments start with #). */
+    private static void cullFewerLeaves(Path f, Config c, List<String> log) {
+        if (!Files.isRegularFile(f)) return;
+        try {
+            boolean enabled = true;
+            Integer depth = null, rejection = null;
+            for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                line = line.strip();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                if (eq < 0) continue;
+                String k = line.substring(0, eq).strip(), v = line.substring(eq + 1).strip();
+                switch (k) {
+                    case "enabled" -> enabled = Boolean.parseBoolean(v);
+                    case "depth" -> depth = Integer.parseInt(v);
+                    case "randomRejection" -> rejection = Integer.parseInt(v);
+                    default -> { }
+                }
+            }
+            c.leafCulling = enabled;
+            if (depth != null) c.leafCullingDepth = Math.max(1, Math.min(4, depth));
+            if (rejection != null) c.leafCullingRejection = Math.max(0, Math.min(100, rejection));
+            log.add("cull-fewer-leaves enabled=" + enabled + " depth=" + depth + " randomRejection=" + rejection
+                    + " -> leafCulling " + c.leafCulling + ", leafCullingDepth " + c.leafCullingDepth + ", leafCullingRejection " + c.leafCullingRejection);
+        } catch (IOException | RuntimeException e) {
+            log.add("could not read cull-fewer-leaves.toml: " + e);
+        }
+    }
+}

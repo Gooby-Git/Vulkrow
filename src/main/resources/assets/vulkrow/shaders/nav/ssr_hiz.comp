@@ -1,0 +1,33 @@
+#version 450
+// ssr.hiz, half render res. The nearest view distance (clip w, blocks) of the opaque depth over 2 / 4 / 8 /
+// 16 pixel squares, replicated over each square's half-res texels: r = 2 x 2, g = 4 x 4, b = 8 x 8, a = 16 x 16 (one RGBA16F
+// image instead of a mip chain: the WIDE binding samples single-level views). No G-buffer (sky) = 60000 (far).
+// Inputs: navW[0] depth after the opaque terrain, navWU[0] G-buffer word 0 -> navWOutF16[0]. CPU twin WaterLightModel.hiz.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "light_common.glsl"
+
+shared float hz[64];
+
+float viewW(ivec2 p) {
+    ivec2 q = min(p, ivec2(L.size.xy) - 1);
+    if (((texelFetch(navWU[0], q, 0).r >> 24) & GB_VALID) == 0u) return 60000.0;
+    vec4 c = L.viewProj * vec4(worldAt(vec2(q), texelFetch(navW[0], q, 0).r), 1.0);
+    return clamp(c.w, 0.0, 60000.0);
+}
+
+float blockMin(ivec2 o, int n) {
+    float m = 60000.0;
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            if (x < n && y < n) m = min(m, hz[(o.y + y) * 8 + o.x + x]);
+    return m;
+}
+
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy), p = h * 2;
+    float m1 = min(min(viewW(p), viewW(p + ivec2(1, 0))), min(viewW(p + ivec2(0, 1)), viewW(p + ivec2(1, 1))));
+    hz[l.y * 8 + l.x] = m1;
+    barrier();
+    vec4 o = vec4(m1, blockMin((l >> 1) << 1, 2), blockMin((l >> 2) << 2, 4), blockMin(ivec2(0), 8));
+    if (h.x < int(L.size.z) && h.y < int(L.size.w)) imageStore(navWOutF16[0], h, o);
+}

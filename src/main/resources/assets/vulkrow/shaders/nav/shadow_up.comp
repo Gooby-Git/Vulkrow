@@ -1,0 +1,103 @@
+#version 450
+// shadow.up, render res. Joint bilateral 3 x 3 upsample of shadow.resolve's half-res mask: spatial
+// weights 1 / 0.5 / 0.25, depth weight exp(-4 rel^2) with rel = |view distance - texel's| / (0.1 + 0.03 distance), lit and
+// unlit faces (sign of N.L) never mix; no usable neighbour -> the nearest-depth texel. Also smooths the PCSS disc rotation.
+// Output: the RGBA8 mask light.resolve reads (r sun visibility, g AO; 1 / 1 where there is no G-buffer).
+// Inputs: navW[0] depth, navW[1] shadow.half, navWU[0] G-buffer word 0 -> navWOutU8[0]. CPU twin nav.shadow.ShadowModel.up.
+// coloured translucent
+// shadows. navW[2..4] = the tint maps of cascades 0..2 (RGBA16F: rgb the product of the translucent casters' transmission,
+// negative = a water surface lies above; a = the nearest translucent caster's light depth, 1 = none), navW[5] = the depth after
+// the entities. The mask becomes r = vis x T.r, g = AO, b = vis x T.g, a = vis x T.b (light.resolve reads it so when the light
+// block's frame.w is 1), and navWOutU8[1] = `shadow.tintAt`: rgb = T at the depth after the entities (the entity light's sun
+// tint), a = 1. CPU twin nav.shadow.ShadowModel.tintOf / tintAt.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int TINT = 0;
+#include "shadow_common.glsl"
+
+vec4 tintTexel(int c, vec2 uv) { // literal indices only (no dynamic indexing features)
+    if (c == 0) return texelFetch(navW[2], ivec2(uv * vec2(textureSize(navW[2], 0))), 0);
+    if (c == 1) return texelFetch(navW[3], ivec2(uv * vec2(textureSize(navW[3], 0))), 0);
+    return texelFetch(navW[4], ivec2(uv * vec2(textureSize(navW[4], 0))), 0);
+}
+
+// hook for animated caustics on the water transmission (pos camera-relative, path = blocks of water above along the light): 1 = none
+float waterCaustic(vec3 pos, float path) { return 1.0; }
+
+// transmission of a tint texel t at light depth z (range: blocks per unit z); 6e-4 = just over one half-float step of the stored
+// depth near 1 (2^-11): a receiver right under the surface is not tinted by the rounding (the legacy pass uses 1.5e-3)
+vec3 tintOf(vec4 t, float z, float range, vec3 pos) {
+    if (t.a >= 1.0 || z <= t.a + 6e-4) return vec3(1.0);
+    vec3 T = abs(t.rgb);
+    if (t.r < 0.0) { // a water surface above: Beer-Lambert over the light path below the nearest translucent surface
+        float path = clamp((z - t.a) * range, 0.0, 64.0);
+        T *= exp(-S.tint.xyz * path) * waterCaustic(pos, path);
+    }
+    return clamp(T, vec3(0.0), vec3(1.0));
+}
+
+// the transmission toward the light at camera-relative pos (view distance dist): the first tint cascade whose split and map
+// hold it, fading to 1 over the last 10 % of the last tint cascade (no hard edge where the tint maps end)
+vec3 tintAt(vec3 pos, float dist) {
+    for (int c = 0; c < 3; c++) {
+        if (c >= TINT) break;
+        float far = S.cinfo[c].z;
+        if (dist > far) continue;
+        vec4 s = S.cascade[c] * vec4(pos, 1.0);
+        vec2 uv = s.xy * 0.5 + 0.5;
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || s.z >= 1.0) continue;
+        vec3 T = tintOf(tintTexel(c, uv), s.z, S.cinfo[c].y, pos);
+        if (c + 1 == TINT) {
+            float near = c == 0 ? 0.0 : S.cinfo[c - 1].z;
+            T = mix(T, vec3(1.0), smoothstep(0.9, 1.0, (dist - near) / max(far - near, 1e-3)));
+        }
+        return T;
+    }
+    return vec3(1.0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(S.size.x) || p.y >= int(S.size.y)) return;
+    float d = texelFetch(navW[0], p, 0).r;
+    vec3 tTerrain = vec3(1.0);
+    if (TINT != 0) { // the tint at the front surface after the entities (the entity light) and at the opaque terrain
+        float de = texelFetch(navW[5], p, 0).r;
+        vec3 te = vec3(1.0);
+        if (de != S.viewFwd.w) {
+            vec3 pe = worldAt(vec2(p), de);
+            te = tintAt(pe, dot(pe, S.viewFwd.xyz));
+        }
+        if (de == d) tTerrain = te;
+        else if (d != S.viewFwd.w) {
+            vec3 po = worldAt(vec2(p), d);
+            tTerrain = tintAt(po, dot(po, S.viewFwd.xyz));
+        }
+        imageStore(navWOutU8[1], p, vec4(te, 1.0));
+    }
+    uint w0 = texelFetch(navWU[0], p, 0).r;
+    if (((w0 >> 24) & GB_VALID) == 0u) {
+        imageStore(navWOutU8[0], p, TINT != 0 ? vec4(1.0) : vec4(1.0, 1.0, 0.0, 1.0));
+        return;
+    }
+    float zf = dot(worldAt(vec2(p), d), S.viewFwd.xyz);
+    bool lit = dot(unoct12(w0 & 0xFFFFFFu), S.sunDir.xyz) > 0.0;
+    ivec2 hc = p / 2, hm = ivec2(S.size.zw) - 1;
+    float tol = 0.1 + 0.03 * zf, best = 1e30, wsum = 0.0;
+    vec2 acc = vec2(0.0), nearest = vec2(1.0);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            vec4 t = texelFetch(navW[1], clamp(hc + ivec2(dx, dy), ivec2(0), hm), 0);
+            if (t.b < 0.0) continue;
+            float rel = abs(zf - t.b) / tol;
+            if (rel < best) {
+                best = rel;
+                nearest = t.rg;
+            }
+            if (lit != (t.a > 0.0)) continue;
+            float w = (dx == 0 ? 1.0 : 0.5) * (dy == 0 ? 1.0 : 0.5) * exp(-4.0 * rel * rel);
+            acc += w * t.rg;
+            wsum += w;
+        }
+    vec2 v = wsum > 1e-3 ? acc / wsum : nearest;
+    imageStore(navWOutU8[0], p, TINT != 0 ? vec4(v.r * tTerrain.r, v.g, v.r * tTerrain.g, v.r * tTerrain.b) : vec4(v, 0.0, 1.0));
+}

@@ -1,0 +1,750 @@
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h	2026-12-03 00:48:39.047630227 -0500
+@@ -39,7 +39,7 @@
+         FfxFloat32      cameraNear;
+         FfxFloat32      cameraFar;
+ 
+-        FfxInt32x2      upscalerTargetSize;
++        FfxInt32x2      colorRectSize;          // FSR 3.1.6 (Vulkrow): was upscalerTargetSize
+         FfxInt32        Mode;
+         FfxInt32        reset;
+ 
+@@ -69,6 +69,9 @@
+ 
+         FfxFloat32x2    fJitter;
+         FfxFloat32x2    fMotionVectorScale;
++
++        FfxInt32x2      colorRectBase;          // FSR 3.1.6 (Vulkrow)
++        FfxInt32x2      _pad2;
+     } cbFI;
+ 
+     FfxFloat32x2 Jitter()
+@@ -86,6 +89,16 @@
+         return cbFI.interpolationRectSize;
+     }
+ 
++    FfxInt32x2 ColorRectBase()
++    {
++        return cbFI.colorRectBase;
++    }
++
++    FfxInt32x2 ColorRectSize()
++    {
++        return cbFI.colorRectSize;
++    }
++
+     FfxFloat32x2 MotionVectorScale()
+     {
+         return cbFI.fMotionVectorScale;
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h	2026-12-03 00:48:38.993924833 -0500
+@@ -1,6 +1,6 @@
+ // This file is part of the FidelityFX SDK.
+ //
+-// Copyright (C) 2024 Advanced Micro Devices, Inc.
++// Copyright (C) 2026 Advanced Micro Devices, Inc.
+ // 
+ // Permission is hereby granted, free of charge, to any person obtaining a copy
+ // of this software and associated documentation files(the "Software"), to deal
+@@ -41,10 +41,10 @@
+     fColor.w = ffxSaturate(1.0f - fColor.w);
+ 
+ 
+-    if (tex.x < InterpolationRectBase().x || tex.x >= (InterpolationRectSize().x + InterpolationRectBase().x) || tex.y < InterpolationRectBase().y ||
+-        tex.y >= (InterpolationRectSize().y + InterpolationRectBase().y))
++    if (tex.x < ColorRectBase().x || tex.x >= (ColorRectSize().x + ColorRectBase().x) || tex.y < ColorRectBase().y ||
++        tex.y >= (ColorRectSize().y + ColorRectBase().y))
+     {
+-        fColor.w = 0.0f; // don't take contributions from outside of the interpolation rect
++        fColor.w = 0.0f; // don't take contributions from outside of the colorRect
+     }
+ 
+     return fColor;
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h	2026-12-03 00:48:39.004486323 -0500
+@@ -1,6 +1,6 @@
+ // This file is part of the FidelityFX SDK.
+ //
+-// Copyright (C) 2024 Advanced Micro Devices, Inc.
++// Copyright (C) 2026 Advanced Micro Devices, Inc.
+ // 
+ // Permission is hereby granted, free of charge, to any person obtaining a copy
+ // of this software and associated documentation files(the "Software"), to deal
+@@ -39,8 +39,8 @@
+     const FfxFloat32x2 fDistortionFieldUv          = SampleDistortionField(fUvInScreenSpace);
+     FfxInt32x2 iDistortionPixelOffset              = FfxInt32x2(fDistortionFieldUv.xy * RenderSize());
+ 
+-    const FfxFloat32x2 fUvInInterpolationRectStart = FfxFloat32x2(InterpolationRectBase()) / DisplaySize();
+-    const FfxFloat32x2 fUvLetterBoxScale           = FfxFloat32x2(InterpolationRectSize()) / DisplaySize();
++    const FfxFloat32x2 fUvInInterpolationRectStart = FfxFloat32x2(ColorRectBase()) / DisplaySize();
++    const FfxFloat32x2 fUvLetterBoxScale           = FfxFloat32x2(ColorRectSize()) / DisplaySize();
+     const FfxFloat32x2 fUvInInterpolationRect      = fUvInInterpolationRectStart + fUvInScreenSpace * fUvLetterBoxScale;
+ 
+     const FfxFloat32 fDepthSample = LoadDilatedDepth(iPxPos + iDistortionPixelOffset);
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h	2026-12-03 00:48:39.008852163 -0500
+@@ -1,6 +1,6 @@
+ // This file is part of the FidelityFX SDK.
+ //
+-// Copyright (C) 2024 Advanced Micro Devices, Inc.
++// Copyright (C) 2026 Advanced Micro Devices, Inc.
+ // 
+ // Permission is hereby granted, free of charge, to any person obtaining a copy
+ // of this software and associated documentation files(the "Software"), to deal
+@@ -53,7 +53,7 @@
+         const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+         const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
+ 
+-        if (IsInRect(iSamplePos, InterpolationRectBase(), InterpolationRectSize()))
++        if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()))
+         {
+             FfxFloat32 fWeight = bilinearInfo.fWeights[iSampleIndex];
+ 
+@@ -82,22 +82,23 @@
+ 
+ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolatedColor, inout FfxFloat32 fInPaintingWeight)
+ {
+-    const FfxFloat32x2 fUvInInterpolationRect = (FfxFloat32x2(iPxPos - InterpolationRectBase()) + 0.5f) / InterpolationRectSize();
++    const FfxFloat32x2 fUvInUpscalerOutputSpace = (FfxFloat32x2(iPxPos - ColorRectBase()) + 0.5f) / ColorRectSize();
+     const FfxFloat32x2 fUvInScreenSpace       = (FfxFloat32x2(iPxPos) + 0.5f) / DisplaySize();
+-    const FfxFloat32x2 fLrUvInInterpolationRect = fUvInInterpolationRect * (FfxFloat32x2(RenderSize()) / GetMaxRenderSize());
++    const FfxFloat32x2 fLrUvInUpscalerOutputSpace = fUvInUpscalerOutputSpace * (FfxFloat32x2(RenderSize()) / GetMaxRenderSize());
+ 
+-    const FfxFloat32x2 fUvLetterBoxScale = FfxFloat32x2(InterpolationRectSize()) / DisplaySize();
++    const FfxFloat32x2 fUvLetterBoxScale = FfxFloat32x2(ColorRectSize()) / DisplaySize();
+ 
++    // Result in wrong pixel coordinate get motion vector. 
+     // game MV are top left aligned, the function scales them to render res UV
+     VectorFieldEntry gameMv;
+-    LoadInpaintedGameFieldMv(fUvInInterpolationRect, gameMv);
++    LoadInpaintedGameFieldMv(fUvInUpscalerOutputSpace, gameMv);
+ 
+     // OF is done on the back buffers which already have black bars
+     VectorFieldEntry ofMv;
+     SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);
+ 
+     // Binarize disucclusion factor
+-    FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInInterpolationRect).xy), FfxFloat32x2(1.0, 1.0)));
++    FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInUpscalerOutputSpace).xy), FfxFloat32x2(1.0, 1.0)));
+ 
+     InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
+     InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
+@@ -171,9 +172,14 @@
+     FfxFloat32x3 fColor            = FfxFloat32x3(0, 0, 0);
+     FfxFloat32   fInPaintingWeight = 0.0f;
+ 
+-    if (IsInRect(iPxPos, InterpolationRectBase(), InterpolationRectSize()) == false || FrameIndexSinceLastReset() == 0)
++    if (IsInRect(iPxPos, InterpolationRectBase(), InterpolationRectSize()) == false)
+     {
+-        // if we just reset or we are out of the interpolation rect, copy the current back buffer and don't interpolate
++        // outside this rect copy from current backbuffer
++        fColor = LoadCurrentBackbuffer(iPxPos);
++    }
++    else if (FrameIndexSinceLastReset() == 0)
++    {
++        // if we just reset copy the current back buffer and don't interpolate
+         fColor = LoadCurrentBackbuffer(iPxPos);
+     }
+     else
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h	2026-12-03 00:48:39.012323817 -0500
+@@ -1,6 +1,6 @@
+ // This file is part of the FidelityFX SDK.
+ //
+-// Copyright (C) 2024 Advanced Micro Devices, Inc.
++// Copyright (C) 2026 Advanced Micro Devices, Inc.
+ // 
+ // Permission is hereby granted, free of charge, to any person obtaining a copy
+ // of this software and associated documentation files(the "Software"), to deal
+@@ -37,8 +37,8 @@
+     FfxFloat32 prevLuma = 0.001f + RawRGBToLuminance(prevBackbufferCol);
+     FfxFloat32 currLuma = 0.001f + RawRGBToLuminance(curBackbufferCol);
+ 
+-    FfxFloat32 fVelocity = length(fOpticalFlowVector * InterpolationRectSize());
+-    FfxUInt32  uHighPriorityFactor = FfxUInt32(fVelocity > 1.0f) * FfxUInt32(ffxSaturate(fVelocity / length(InterpolationRectSize() * 0.05f)) * PRIORITY_HIGH_MAX);
++    FfxFloat32 fVelocity = length(fOpticalFlowVector * ColorRectSize());
++    FfxUInt32  uHighPriorityFactor = FfxUInt32(fVelocity > 1.0f) * FfxUInt32(ffxSaturate(fVelocity / length(ColorRectSize() * 0.05f)) * PRIORITY_HIGH_MAX);
+ 
+     if(uHighPriorityFactor > 0) {
+         FfxUInt32 uLowPriorityFactor = FfxUInt32(ffxRound(ffxPow(MinDividedByMax(prevLuma, currLuma), 1.0f / 1.0f) * PRIORITY_LOW_MAX))
+@@ -79,7 +79,7 @@
+             FfxFloat32   fConfidenceFactor = ffxMax(FFX_FRAMEINTERPOLATION_EPSILON, LoadOpticalFlowConfidence(samplePos));
+ 
+ 
+-            FfxFloat32 len        = length(vs * InterpolationRectSize());
++            FfxFloat32 len        = length(vs * ColorRectSize());
+             FfxFloat32 len_factor = ffxMax(0.0f, 512.0f - len) * FfxFloat32(len > 1.0f);
+             FfxFloat32 w = len_factor;
+ 
+@@ -101,7 +101,7 @@
+             FfxFloat32x2 vs = LoadOpticalFlow(samplePos);
+ 
+             FfxFloat32 fConfidenceFactor = ffxMax(FFX_FRAMEINTERPOLATION_EPSILON, LoadOpticalFlowConfidence(samplePos));
+-            FfxFloat32 len               = length(vs * InterpolationRectSize());
++            FfxFloat32 len               = length(vs * ColorRectSize());
+             FfxFloat32 len_factor        = ffxMax(0.0f, 512.0f - len) * FfxFloat32(len > 1.0f);
+ 
+ 
+diff -ruN a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
+--- a/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h	2026-12-03 00:48:39.017701987 -0500
+@@ -1,6 +1,6 @@
+ // This file is part of the FidelityFX SDK.
+ //
+-// Copyright (C) 2024 Advanced Micro Devices, Inc.
++// Copyright (C) 2026 Advanced Micro Devices, Inc.
+ // 
+ // Permission is hereby granted, free of charge, to any person obtaining a copy
+ // of this software and associated documentation files(the "Software"), to deal
+@@ -38,12 +38,6 @@
+     }
+ 
+     // Reset resources
+-    StoreGameMotionVectorFieldX(iPxPos, 0);
+-    StoreGameMotionVectorFieldY(iPxPos, 0);
+-
+-    StoreOpticalflowMotionVectorFieldX(iPxPos, 0);
+-    StoreOpticalflowMotionVectorFieldY(iPxPos, 0);
+-
+     StoreDisocclusionMask(iPxPos, FfxFloat32x2(0.0, 0.0));
+ }
+ 
+diff -ruN a/include/FidelityFX/gpu/fsr1/ffx_fsr1.h b/include/FidelityFX/gpu/fsr1/ffx_fsr1.h
+--- a/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-03 00:47:16.274564034 -0500
+@@ -748,9 +748,10 @@
+      // Immediate constants for peak range.
+      FfxFloat32x2 peakC = FfxFloat32x2(1.0, -1.0 * 4.0);
+      // Limiters, these need to be high precision RCPs.
+-     FfxFloat32 hitMinR = mn4R * ffxReciprocal(FfxFloat32(4.0) * mx4R);
+-     FfxFloat32 hitMinG = mn4G * ffxReciprocal(FfxFloat32(4.0) * mx4G);
+-     FfxFloat32 hitMinB = mn4B * ffxReciprocal(FfxFloat32(4.0) * mx4B);
++     const FfxFloat32 lowerLimiterMultiplier = ffxSaturate(eL / ffxMin(ffxMin3(bL, dL, fL), hL));
++     FfxFloat32 hitMinR = mn4R * ffxReciprocal(FfxFloat32(4.0) * mx4R) * lowerLimiterMultiplier;
++     FfxFloat32 hitMinG = mn4G * ffxReciprocal(FfxFloat32(4.0) * mx4G) * lowerLimiterMultiplier;
++     FfxFloat32 hitMinB = mn4B * ffxReciprocal(FfxFloat32(4.0) * mx4B) * lowerLimiterMultiplier;
+      FfxFloat32 hitMaxR = (peakC.x - mx4R) * ffxReciprocal(FfxFloat32(4.0) * mn4R + peakC.y);
+      FfxFloat32 hitMaxG = (peakC.x - mx4G) * ffxReciprocal(FfxFloat32(4.0) * mn4G + peakC.y);
+      FfxFloat32 hitMaxB = (peakC.x - mx4B) * ffxReciprocal(FfxFloat32(4.0) * mn4B + peakC.y);
+@@ -848,9 +849,10 @@
+   // Immediate constants for peak range.
+   FfxFloat16x2 peakC=FfxFloat16x2(1.0,-1.0*4.0);
+   // Limiters, these need to be high precision RCPs.
+-  FfxFloat16 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4R);
+-  FfxFloat16 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4G);
+-  FfxFloat16 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4B);
++  const FfxFloat16 lowerLimiterMultiplier = ffxSaturate(eL / min(ffxMin3Half(bL, dL, fL), hL));
++  FfxFloat16 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4R) * lowerLimiterMultiplier;
++  FfxFloat16 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4G) * lowerLimiterMultiplier;
++  FfxFloat16 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4B) * lowerLimiterMultiplier;
+   FfxFloat16 hitMaxR=(peakC.x-mx4R)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4R+peakC.y);
+   FfxFloat16 hitMaxG=(peakC.x-mx4G)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4G+peakC.y);
+   FfxFloat16 hitMaxB=(peakC.x-mx4B)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4B+peakC.y);
+@@ -967,9 +969,10 @@
+   // Immediate constants for peak range.
+   FfxFloat16x2 peakC=FfxFloat16x2(1.0,-1.0*4.0);
+   // Limiters, these need to be high precision RCPs.
+-  FfxFloat16x2 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4R);
+-  FfxFloat16x2 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4G);
+-  FfxFloat16x2 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4B);
++  const FfxFloat16x2 lowerLimiterMultiplier = ffxSaturate(eL / min(ffxMin3Half(bL, dL, fL), hL));
++  FfxFloat16x2 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4R) * lowerLimiterMultiplier;
++  FfxFloat16x2 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4G) * lowerLimiterMultiplier;
++  FfxFloat16x2 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4B) * lowerLimiterMultiplier;
+   FfxFloat16x2 hitMaxR=(peakC.x-mx4R)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4R+peakC.y);
+   FfxFloat16x2 hitMaxG=(peakC.x-mx4G)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4G+peakC.y);
+   FfxFloat16x2 hitMaxB=(peakC.x-mx4B)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4B+peakC.y);
+diff -ruN a/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h b/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h
+--- a/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-04 00:39:23.085859676 -0500
+@@ -395,7 +395,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_LUMA_HISTORY)
+-layout (set = 0, binding = FSR3UPSCALER_BIND_UAV_LUMA_HISTORY, rgba8) uniform image2D  rw_luma_history;
++layout (set = 0, binding = FSR3UPSCALER_BIND_UAV_LUMA_HISTORY, rgba16f) uniform image2D  rw_luma_history; // vulkrow: the resource is R16G16B16A16_FLOAT (ffx_fsr3upscaler.cpp LUMA_HISTORY_1/2; DX12 typed UAV = 16F); rgba8 stored undefined values
+ 
+ void StoreLumaHistory(FfxInt32x2 iPxPos, FfxFloat32x4 fLumaHistory)
+ {
+diff -ruN a/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h b/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h
+--- a/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h	2026-12-03 00:47:16.274689632 -0500
+@@ -64,7 +64,7 @@
+ 
+ {
+ #if FFX_HALF && FFX_FSR3UPSCALER_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF
+-    const FfxFloat32x4 fReprojectedHistory = FfxFloat32x4(HistorySample16(params.fReprojectedHrUv, UpscaleSize()));
++    const FfxFloat32x4 fReprojectedHistory = FfxFloat32x4(HistorySample16(params.fReprojectedHrUv, PreviousFrameUpscaleSize()));
+ #else
+     const FfxFloat32x4 fReprojectedHistory = HistorySample(params.fReprojectedHrUv, PreviousFrameUpscaleSize());
+ #endif
+diff -ruN a/include/FidelityFX/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h b/include/FidelityFX/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
+--- a/include/FidelityFX/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h	2026-12-03 00:47:49.085872151 -0500
+@@ -39,7 +39,7 @@
+ #define bankBreaker 1
+ FFX_GROUPSHARED FfxUInt32 sadMapBuffer[4][SearchRadiusY * 2][(SearchRadiusX * 2) / 4 + bankBreaker];
+ 
+-#define MaxWaves 2
++#define MaxWaves 16
+ FFX_GROUPSHARED FfxUInt32 sWaveSad[MaxWaves];
+ FFX_GROUPSHARED FfxUInt32 sWaveMin[MaxWaves];
+ 
+@@ -51,15 +51,21 @@
+     }
+     blockSadSum = ffxWaveSum(blockSadSum);
+ 
+-    if (ffxWaveLaneCount() == 32)
++    if (ffxWaveLaneCount() < ThreadCount)
+     {
+-        FfxInt32 waveId = iLocalIndex >> 5u;
++        FfxUInt32 lanes = ffxWaveLaneCount();
++        FfxInt32 waveId = FfxInt32(FfxUInt32(iLocalIndex) / lanes);
+         if (ffxWaveIsFirstLane())
+         {
+             sWaveSad[waveId] = blockSadSum;
+         }
+         FFX_GROUP_MEMORY_BARRIER;
+-        blockSadSum += sWaveSad[waveId ^ 1];
++        FfxUInt32 total = 0u;
++        for (FfxUInt32 w = 0u; w < ThreadCount / lanes; ++w)
++        {
++            total += sWaveSad[w];
++        }
++        blockSadSum = total;
+     }
+ 
+     return blockSadSum;
+@@ -72,16 +78,21 @@
+     FfxUInt32 min0123 = ffxMin(min01, min23);
+     min0123 = ffxWaveMin(min0123);
+ 
+-    if (ffxWaveLaneCount() == 32)
++    if (ffxWaveLaneCount() < ThreadCount)
+     {
+-        FfxInt32 waveId = iLocalIndex >> 5u;
+-
++        FfxUInt32 lanes = ffxWaveLaneCount();
++        FfxInt32 waveId = FfxInt32(FfxUInt32(iLocalIndex) / lanes);
+         if (ffxWaveIsFirstLane())
+         {
+             sWaveMin[waveId] = min0123;
+         }
+         FFX_GROUP_MEMORY_BARRIER;
+-        min0123 = ffxMin(min0123, sWaveMin[waveId ^ 1]);
++        FfxUInt32 m = min0123;
++        for (FfxUInt32 w = 0u; w < ThreadCount / lanes; ++w)
++        {
++            m = ffxMin(m, sWaveMin[w]);
++        }
++        min0123 = m;
+     }
+ 
+     return min0123;
+diff -ruN a/include/FidelityFX/host/ffx_fsr3upscaler.h b/include/FidelityFX/host/ffx_fsr3upscaler.h
+--- a/include/FidelityFX/host/ffx_fsr3upscaler.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-03 00:47:16.274766247 -0500
+@@ -43,7 +43,7 @@
+ /// FidelityFX Super Resolution 3 patch version.
+ ///
+ /// @ingroup ffxFsr3Upscaler
+-#define FFX_FSR3UPSCALER_VERSION_PATCH      (4)
++#define FFX_FSR3UPSCALER_VERSION_PATCH      (6)  // Vulkrow: 3.1.6 parity (1.1.4 host + SDK v2.4.0 host deltas + 3.1.6 shaders)
+ 
+ /// FidelityFX Super Resolution 3 context count
+ /// 
+diff -ruN a/include/FidelityFX/host/ffx_types.h b/include/FidelityFX/host/ffx_types.h
+--- a/include/FidelityFX/host/ffx_types.h	2025-05-08 07:18:31.000000000 -0400
++++ b/include/FidelityFX/host/ffx_types.h	2026-12-03 00:47:16.274871467 -0500
+@@ -77,7 +77,9 @@
+ #define FFX_API __declspec(dllexport)
+ #endif // #if defined (FFX_GCC)
+ 
++#ifndef FFX_SDK_DEFAULT_CONTEXT_SIZE
+ #define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 128)
++#endif
+ 
+ /// Maximum supported number of simultaneously bound SRVs.
+ ///
+diff -ruN a/src/backends/vk/ffx_vk.cpp b/src/backends/vk/ffx_vk.cpp
+--- a/src/backends/vk/ffx_vk.cpp	2025-05-08 07:18:31.000000000 -0400
++++ b/src/backends/vk/ffx_vk.cpp	2026-12-03 00:47:42.440817180 -0500
+@@ -280,16 +280,15 @@
+         vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &numExtensions, nullptr);
+ 
+     uint32_t extensionPropArraySize = sizeof(VkExtensionProperties) * numExtensions;
+-    uint32_t gpuJobDescArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), sizeof(uint32_t));
+-    uint32_t resourceViewArraySize = FFX_ALIGN_UP(((maxContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), sizeof(uint32_t));
+-    uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(maxContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, sizeof(uint32_t));
+-    uint32_t pipelineArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), sizeof(uint32_t));
+-    uint32_t resourceArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), sizeof(uint32_t));
+-    uint32_t contextArraySize = FFX_ALIGN_UP(maxContexts * sizeof(BackendContext_VK::EffectContext), sizeof(uint32_t));
++    uint32_t gpuJobDescArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), 64);
++    uint32_t resourceViewArraySize = FFX_ALIGN_UP(((maxContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), 64);
++    uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(maxContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, 64);
++    uint32_t pipelineArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), 64);
++    uint32_t resourceArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), 64);
++    uint32_t contextArraySize = FFX_ALIGN_UP(maxContexts * sizeof(BackendContext_VK::EffectContext), 64);
+     
+-    return FFX_ALIGN_UP(sizeof(BackendContext_VK) + extensionPropArraySize + gpuJobDescArraySize + resourceViewArraySize + stagingRingBufferArraySize +
+-                            pipelineArraySize + resourceArraySize + contextArraySize,
+-                        sizeof(uint64_t));
++    return 64 + FFX_ALIGN_UP(sizeof(BackendContext_VK), 64) + extensionPropArraySize + gpuJobDescArraySize + resourceViewArraySize + stagingRingBufferArraySize +
++                            pipelineArraySize + resourceArraySize + contextArraySize;
+ }
+ 
+ // Create a FfxDevice from a VkDevice
+@@ -419,6 +418,16 @@
+         }
+     }
+ 
++    // vulkrow: UMA / software devices (APUs, Intel iGPU, lavapipe) expose ONLY host-visible device-local types: accept them instead of failing
++    if (bestCandidate == UINT32_MAX && requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
++        for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
++            if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)) {
++                outProperties = memProperties.memoryTypes[i].propertyFlags;
++                return i;
++            }
++        }
++    }
++
+     return bestCandidate;
+ }
+ 
+@@ -1402,13 +1411,13 @@
+         new (&backendContext->uniformBufferMutex) std::mutex();
+ 
+         // Map all of our pointers
+-        uint32_t gpuJobDescArraySize   = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), sizeof(uint32_t));
+-        uint32_t resourceViewArraySize = FFX_ALIGN_UP(((backendContext->maxEffectContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), sizeof(uint32_t));
+-        uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, sizeof(uint32_t));
+-        uint32_t pipelineArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), sizeof(uint32_t));
+-        uint32_t resourceArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), sizeof(uint32_t));
+-        uint32_t contextArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * sizeof(BackendContext_VK::EffectContext), sizeof(uint32_t));
+-        uint8_t* pMem = (uint8_t*)((BackendContext_VK*)(backendContext + 1));
++        uint32_t gpuJobDescArraySize   = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), 64);
++        uint32_t resourceViewArraySize = FFX_ALIGN_UP(((backendContext->maxEffectContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), 64);
++        uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, 64);
++        uint32_t pipelineArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), 64);
++        uint32_t resourceArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), 64);
++        uint32_t contextArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * sizeof(BackendContext_VK::EffectContext), 64);
++        uint8_t* pMem = (uint8_t*)backendContext + FFX_ALIGN_UP(sizeof(BackendContext_VK), 64);
+ 
+         // Map gpu job array
+         backendContext->pGpuJobs = (FfxGpuJobDescription*)pMem;
+@@ -1485,6 +1494,9 @@
+         backendContext->vkFunctionTable.vkDestroyShaderModule = (PFN_vkDestroyShaderModule)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkDestroyShaderModule");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements = (PFN_vkGetBufferMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2KHR");
++        // vulkrow: VK_KHR_dedicated_allocation is only SUPPORTED, not necessarily enabled by the host: fall back to the core 1.1 entry point
++        if (backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR == nullptr)
++            backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2");
+         backendContext->vkFunctionTable.vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetImageMemoryRequirements");
+         backendContext->vkFunctionTable.vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkAllocateDescriptorSets");
+         backendContext->vkFunctionTable.vkFreeDescriptorSets = (PFN_vkFreeDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkFreeDescriptorSets");
+@@ -1529,7 +1541,7 @@
+         descriptorPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+         descriptorPoolCreateInfo.pNext = nullptr;
+         descriptorPoolCreateInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+-        descriptorPoolCreateInfo.poolSizeCount = 5;
++        descriptorPoolCreateInfo.poolSizeCount = sizeof(poolSizes) / sizeof(poolSizes[0]); // Vulkrow: was 5 of 6, dropping STORAGE_BUFFER (frame interpolation r_counters/rw_counters)
+         descriptorPoolCreateInfo.pPoolSizes = poolSizes;
+         descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES;
+ 
+diff -ruN a/src/components/frameinterpolation/ffx_frameinterpolation.cpp b/src/components/frameinterpolation/ffx_frameinterpolation.cpp
+--- a/src/components/frameinterpolation/ffx_frameinterpolation.cpp	2025-05-08 07:18:31.000000000 -0400
++++ b/src/components/frameinterpolation/ffx_frameinterpolation.cpp	2026-12-03 00:48:55.973190285 -0500
+@@ -297,7 +297,7 @@
+             &pipelineDescription,
+             context->effectContextId,
+             pipeline));
+-        patchResourceBindings(pipeline);
++        FFX_VALIDATE(patchResourceBindings(pipeline)); // Vulkrow: an unpatched binding (name not in the tables) left a descriptor unwritten silently
+ 
+         return FFX_OK;
+     };
+@@ -319,17 +319,17 @@
+     };
+ 
+     // Frame Interpolation Pipelines
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_AND_DILATE,               L"RECONSTRUCT_AND_DILATE", &context->pipelineFiReconstructAndDilate);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_SETUP,                                L"SETUP", &context->pipelineFiSetup);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_PREV_DEPTH,               L"RECONSTRUCT_PREV_DEPTH", &context->pipelineFiReconstructPreviousDepth);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_GAME_MOTION_VECTOR_FIELD,             L"GAME_MOTION_VECTOR_FIELD", &context->pipelineFiGameMotionVectorField);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_OPTICAL_FLOW_VECTOR_FIELD,            L"OPTICAL_FLOW_VECTOR_FIELD", &context->pipelineFiOpticalFlowVectorField);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_DISOCCLUSION_MASK,                    L"DISOCCLUSION_MASK", &context->pipelineFiDisocclusionMask);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INTERPOLATION,                        L"INTERPOLATION", &context->pipelineFiScfi);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INPAINTING_PYRAMID,                   L"INPAINTING_PYRAMID", &context->pipelineInpaintingPyramid);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INPAINTING,                           L"INPAINTING", &context->pipelineInpainting);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_GAME_VECTOR_FIELD_INPAINTING_PYRAMID, L"GAME_VECTOR_FIELD_INPAINTING_PYRAMID", & context->pipelineGameVectorFieldInpaintingPyramid);
+-    CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_DEBUG_VIEW,                           L"DEBUG_VIEW", &context->pipelineDebugView);
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_AND_DILATE,               L"RECONSTRUCT_AND_DILATE", &context->pipelineFiReconstructAndDilate));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_SETUP,                                L"SETUP", &context->pipelineFiSetup));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_PREV_DEPTH,               L"RECONSTRUCT_PREV_DEPTH", &context->pipelineFiReconstructPreviousDepth));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_GAME_MOTION_VECTOR_FIELD,             L"GAME_MOTION_VECTOR_FIELD", &context->pipelineFiGameMotionVectorField));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_OPTICAL_FLOW_VECTOR_FIELD,            L"OPTICAL_FLOW_VECTOR_FIELD", &context->pipelineFiOpticalFlowVectorField));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_DISOCCLUSION_MASK,                    L"DISOCCLUSION_MASK", &context->pipelineFiDisocclusionMask));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INTERPOLATION,                        L"INTERPOLATION", &context->pipelineFiScfi));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INPAINTING_PYRAMID,                   L"INPAINTING_PYRAMID", &context->pipelineInpaintingPyramid));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_INPAINTING,                           L"INPAINTING", &context->pipelineInpainting));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_GAME_VECTOR_FIELD_INPAINTING_PYRAMID, L"GAME_VECTOR_FIELD_INPAINTING_PYRAMID", & context->pipelineGameVectorFieldInpaintingPyramid));
++    FFX_VALIDATE(CreateComputePipeline(FFX_FRAMEINTERPOLATION_PASS_DEBUG_VIEW,                           L"DEBUG_VIEW", &context->pipelineDebugView));
+ 
+     return FFX_OK;
+ }
+@@ -438,6 +438,10 @@
+     context->constants.interpolationRectBase[1] = 0;
+     context->constants.interpolationRectSize[0] = contextDescription->displaySize.width;
+     context->constants.interpolationRectSize[1] = contextDescription->displaySize.height;
++    context->constants.colorRectBase[0]         = 0;    // FSR 3.1.6 (Vulkrow)
++    context->constants.colorRectBase[1]         = 0;
++    context->constants.colorRectSize[0]         = contextDescription->displaySize.width;
++    context->constants.colorRectSize[1]         = contextDescription->displaySize.height;
+ 
+     // generate the data for the LUT.
+     const uint32_t lanczos2LutWidth = 128;
+@@ -924,7 +928,8 @@
+ 
+     if (contextPrivate->refreshPipelineStates) {
+ 
+-        createPipelineStates(contextPrivate);
++        const FfxErrorCode pipelineError = createPipelineStates(contextPrivate);   // Vulkrow: was ignored
++        FFX_RETURN_ON_ERROR(pipelineError == FFX_OK, pipelineError);
+         contextPrivate->refreshPipelineStates = false;
+     }
+ 
+@@ -946,8 +951,6 @@
+     contextPrivate->constants.displaySize[1]        = params->displaySize.height;
+     contextPrivate->constants.displaySizeRcp[0]     = 1.0f / params->displaySize.width;
+     contextPrivate->constants.displaySizeRcp[1]     = 1.0f / params->displaySize.height;
+-    contextPrivate->constants.upscalerTargetSize[0] = params->interpolationRect.width;
+-    contextPrivate->constants.upscalerTargetSize[1] = params->interpolationRect.height;
+     contextPrivate->constants.Mode                  = 0;
+     contextPrivate->constants.Reset                 = bReset || bDisjointFrameID;
+     contextPrivate->constants.deltaTime             = params->frameTimeDelta;
+@@ -966,6 +969,12 @@
+     contextPrivate->constants.interpolationRectSize[0] = params->interpolationRect.width;
+     contextPrivate->constants.interpolationRectSize[1] = params->interpolationRect.height;
+ 
++    // FSR 3.1.6 (Vulkrow): the colour rect (was upscalerTargetSize) equals the interpolation rect, as in SDK 2.4.0
++    contextPrivate->constants.colorRectBase[0] = params->interpolationRect.left;
++    contextPrivate->constants.colorRectBase[1] = params->interpolationRect.top;
++    contextPrivate->constants.colorRectSize[0] = params->interpolationRect.width;
++    contextPrivate->constants.colorRectSize[1] = params->interpolationRect.height;
++
+     // Debug bar
+     static size_t dbgIdx = 0;
+     memcpy(contextPrivate->constants.debugBarColor, &debugBarColorSequence[dbgIdx * 3], 3 * sizeof(float));
+@@ -1136,6 +1145,23 @@
+         // only execute FG data preparation passes when reset wasnt triggered
+         if (bExecutePreparationPasses)
+         {
++            // FSR 3.1.6 (Vulkrow): the setup pass no longer zeroes the motion vector fields; clear them here (SDK 2.4.0 order)
++            FfxResourceInternal integerTypedResources[] = {
++                contextPrivate->uavResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_GAME_MOTION_VECTOR_FIELD_X],
++                contextPrivate->uavResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_GAME_MOTION_VECTOR_FIELD_Y],
++                contextPrivate->uavResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_OPTICAL_FLOW_MOTION_VECTOR_FIELD_X],
++                contextPrivate->uavResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_OPTICAL_FLOW_MOTION_VECTOR_FIELD_Y]
++            };
++            for (int i = 0; i < _countof(integerTypedResources); ++i)
++            {
++                FfxGpuJobDescription clearJob = {FFX_GPU_JOB_CLEAR_FLOAT};
++                const uint32_t clearUintValue[]{0, 0, 0, 0};
++                memcpy(clearJob.clearJobDescriptor.color, clearUintValue, 4 * sizeof(uint32_t));
++                wcscpy_s(clearJob.jobLabel, L"Clear Motion Vector Field");
++                clearJob.clearJobDescriptor.target = integerTypedResources[i];
++                contextPrivate->contextDescription.backendInterface.fpScheduleGpuJob(&contextPrivate->contextDescription.backendInterface, &clearJob);
++            }
++
+             // clear estimated depth resources
+             {
+                 FfxGpuJobDescription clearJob = {FFX_GPU_JOB_CLEAR_FLOAT};
+diff -ruN a/src/components/frameinterpolation/ffx_frameinterpolation_private.h b/src/components/frameinterpolation/ffx_frameinterpolation_private.h
+--- a/src/components/frameinterpolation/ffx_frameinterpolation_private.h	2025-05-08 07:18:31.000000000 -0400
++++ b/src/components/frameinterpolation/ffx_frameinterpolation_private.h	2026-12-03 00:48:39.047703857 -0500
+@@ -50,7 +50,7 @@
+     float   cameraNear;
+     float   cameraFar;
+     
+-    int32_t upscalerTargetSize[2];  // how is that different from display size?
++    int32_t colorRectSize[2];       // FSR 3.1.6 (Vulkrow): was upscalerTargetSize
+     int     Mode;
+     int     Reset;
+ 
+@@ -80,6 +80,9 @@
+ 
+     float   jitter[2];
+     float   motionVectorScale[2];
++
++    int32_t colorRectBase[2];       // FSR 3.1.6 (Vulkrow)
++    int32_t _pad2[2];
+ } FrameInterpolationConstants;
+ 
+ typedef struct InpaintingPyramidConstants {
+diff -ruN a/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+--- a/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2025-05-08 07:18:31.000000000 -0400
++++ b/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-03 00:47:16.275521490 -0500
+@@ -203,12 +203,14 @@
+         FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_ERROR, L"motionVectors resource is null");
+     }
+ 
+-    if (params->exposure.resource != nullptr)
++    if (params->exposure.resource == nullptr && !(context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE))
+     {
+-        if ((context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE) == FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE)
+-        {
+-            FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"exposure resource provided, however auto exposure flag is present");
+-        }
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"exposure resource is null and auto exposure flag is unset");
++    }
++
++    if (params->exposure.resource != nullptr && (context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE))
++    {
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"exposure resource provided and auto exposure flag is set");
+     }
+ 
+     if (params->output.resource == nullptr)
+@@ -243,6 +245,11 @@
+         FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"renderSize contains zero dimension");
+     }
+ 
++    if ((params->upscaleSize.width == 0) ^ (params->upscaleSize.height == 0))
++    {
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"upscaleSize contains one dimension that is zero; to set maxUpscaleSize, both dimensions must be zero");
++    }
++
+     if (params->sharpness < 0.0f || params->sharpness > 1.0f)
+     {
+         FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING, L"sharpness contains value outside of expected range [0.0, 1.0]");
+@@ -258,50 +265,21 @@
+         FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_ERROR, L"preExposure provided as 0.0f which is invalid");
+     }
+ 
+-    bool infiniteDepth = (context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE) == FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE;
+-    bool inverseDepth = (context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED) == FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED;
++    if (params->cameraNear < 0.075f)
++    {
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
++            L"cameraNear value is very low which may result in depth separation artefacting");
++    }
++
++    if (params->cameraFar < 0.075f)
++    {
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
++            L"cameraFar value is very low which may result in depth separation artefacting");
++    }
+ 
+-    if (inverseDepth)
++    if (params->cameraNear == params->cameraFar)
+     {
+-        if (params->cameraNear < params->cameraFar)
+-        {
+-            FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                L"FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED flag is present yet cameraNear is less than cameraFar");
+-        }
+-        if (infiniteDepth)
+-        {
+-            if (params->cameraNear != FLT_MAX)
+-            {
+-                FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                    L"FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE and FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED present, yet cameraNear != FLT_MAX");
+-            }
+-        }
+-        if (params->cameraFar < 0.075f)
+-        {
+-            FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                L"FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED present, cameraFar value is very low which may result in depth separation artefacting");
+-        }
+-    }
+-    else
+-    {
+-        if (params->cameraNear > params->cameraFar)
+-        {
+-            FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                L"cameraNear is greater than cameraFar in non-inverted-depth context");
+-        }
+-        if (infiniteDepth)
+-        {
+-            if (params->cameraFar != FLT_MAX)
+-            {
+-                FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                    L"FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE present, yet cameraFar != FLT_MAX");
+-            }
+-        }
+-        if (params->cameraNear < 0.075f)
+-        {
+-            FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_WARNING,
+-                L"cameraNear value is very low which may result in depth separation artefacting");
+-        }
++        FFX_PRINT_MESSAGE(FFX_MESSAGE_TYPE_ERROR, L"cameraNear and cameraFar are equal - this is invalid");
+     }
+ 
+     if (params->cameraFovAngleVertical <= 0.0f)
+diff -ruN a/src/components/opticalflow/ffx_opticalflow.cpp b/src/components/opticalflow/ffx_opticalflow.cpp
+--- a/src/components/opticalflow/ffx_opticalflow.cpp	2025-05-08 07:18:31.000000000 -0400
++++ b/src/components/opticalflow/ffx_opticalflow.cpp	2026-12-03 00:47:42.442163363 -0500
+@@ -212,18 +212,18 @@
+             context->effectContextId,
+             pipeline));
+ 
+-        patchResourceBindings(pipeline);
++        FFX_VALIDATE(patchResourceBindings(pipeline)); // Vulkrow: fail loudly on an unpatched binding
+         return FFX_OK;
+     };
+ 
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_GENERATE_OPTICAL_FLOW_INPUT_PYRAMID, L"Opticalflow_InputPyramid", & context->pipelineGenerateOpticalFlowInputPyramid);
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_GENERATE_OPTICAL_FLOW_INPUT_PYRAMID, L"Opticalflow_InputPyramid", & context->pipelineGenerateOpticalFlowInputPyramid));
+     pipelineDescription.rootConstantBufferCount = 1;
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_PREPARE_LUMA, L"Opticalflow_Luma", &context->pipelinePrepareLuma);
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_GENERATE_SCD_HISTOGRAM, L"Opticalflow_SCD_Histogram", &context->pipelineGenerateSCDHistogram);
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_COMPUTE_SCD_DIVERGENCE, L"Opticalflow_SCD_Divergence", &context->pipelineComputeSCDDivergence);
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_COMPUTE_OPTICAL_FLOW_ADVANCED_V5, L"Opticalflow_Search", &context->pipelineComputeOpticalFlowAdvancedV5);
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_FILTER_OPTICAL_FLOW_V5, L"Opticalflow_Filter", &context->pipelineFilterOpticalFlowV5);
+-    CreateComputePipeline(FFX_OPTICALFLOW_PASS_SCALE_OPTICAL_FLOW_ADVANCED_V5, L"Opticalflow_Upscale", &context->pipelineScaleOpticalFlowAdvancedV5);
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_PREPARE_LUMA, L"Opticalflow_Luma", &context->pipelinePrepareLuma));
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_GENERATE_SCD_HISTOGRAM, L"Opticalflow_SCD_Histogram", &context->pipelineGenerateSCDHistogram));
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_COMPUTE_SCD_DIVERGENCE, L"Opticalflow_SCD_Divergence", &context->pipelineComputeSCDDivergence));
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_COMPUTE_OPTICAL_FLOW_ADVANCED_V5, L"Opticalflow_Search", &context->pipelineComputeOpticalFlowAdvancedV5));
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_FILTER_OPTICAL_FLOW_V5, L"Opticalflow_Filter", &context->pipelineFilterOpticalFlowV5));
++    FFX_VALIDATE(CreateComputePipeline(FFX_OPTICALFLOW_PASS_SCALE_OPTICAL_FLOW_ADVANCED_V5, L"Opticalflow_Upscale", &context->pipelineScaleOpticalFlowAdvancedV5));
+ 
+     return FFX_OK;
+ }
+diff -ruN a/src/shared/ffx_message.cpp b/src/shared/ffx_message.cpp
+--- a/src/shared/ffx_message.cpp	2025-05-08 07:18:31.000000000 -0400
++++ b/src/shared/ffx_message.cpp	2026-12-03 00:47:16.275659491 -0500
+@@ -42,8 +42,13 @@
+ 
+ void ffxPrintMessage(uint32_t type, const wchar_t* message)
+ {
++    // Vulkrow: the callback is honoured on every platform (upstream drops messages on non-Windows builds)
++    if (s_messageCallback) {
++        s_messageCallback(type, message);
++        return;
++    }
+ #ifdef _WIN32
+-    if (!s_messageCallback) {
++    {
+         // Format the message string
+         wchar_t buffer[512];
+         if (type == FFX_MESSAGE_TYPE_ERROR) {
+@@ -53,12 +58,10 @@
+             swprintf_s(buffer, 512, L"FSR_API_DEBUG_WARNING: %ls\n", message);
+         }
+         OutputDebugStringW(buffer);
+-    } else {
+-        s_messageCallback(type, message);
+     }
+ #else
+     FFX_UNUSED(type);
+     FFX_UNUSED(message);
+ #endif
+     return;
+-}
+\ No newline at end of file
++}

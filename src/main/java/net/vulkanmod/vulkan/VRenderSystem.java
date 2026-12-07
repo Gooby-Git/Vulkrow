@@ -1,0 +1,327 @@
+package net.vulkanmod.vulkan;
+
+import com.mojang.blaze3d.platform.Window;
+
+import net.minecraft.client.Minecraft;
+import net.vulkanmod.vulkan.device.DeviceManager;
+import net.vulkanmod.vulkan.shader.PipelineState;
+import net.vulkanmod.vulkan.util.ColorUtil;
+import net.vulkanmod.vulkan.util.MappedBuffer;
+import net.vulkanmod.vulkan.util.VUtil;
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryUtil;
+
+import static org.lwjgl.vulkan.VK10.*;
+
+import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+
+public abstract class VRenderSystem {
+    private static final float DEFAULT_DEPTH_VALUE = 1.0f;
+
+    private static long window;
+
+    public static boolean depthTest = true;
+    public static boolean depthMask = true;
+    public static int depthFun = 515;
+    public static int topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    public static int polygonMode = VK_POLYGON_MODE_FILL;
+    public static boolean canSetLineWidth = false;
+
+    public static int colorMask = PipelineState.ColorMask.getColorMask(true, true, true, true);
+
+    public static boolean cull = true;
+
+    public static boolean logicOp = false;
+    public static int logicOpFun = 0;
+
+    public static float clearDepthValue = DEFAULT_DEPTH_VALUE;
+    public static FloatBuffer clearColor = MemoryUtil.memCallocFloat(4);
+
+    public static MappedBuffer modelViewMatrix = new MappedBuffer(16 * 4);
+    public static MappedBuffer projectionMatrix = new MappedBuffer(16 * 4);
+    public static MappedBuffer TextureMatrix = new MappedBuffer(16 * 4);
+    public static MappedBuffer MVP = new MappedBuffer(16 * 4);
+
+    public static MappedBuffer modelOffset = new MappedBuffer(3 * 4);
+    public static MappedBuffer lightDirection0 = new MappedBuffer(3 * 4);
+    public static MappedBuffer lightDirection1 = new MappedBuffer(3 * 4);
+
+    public static MappedBuffer shaderColor = new MappedBuffer(4 * 4);
+    public static MappedBuffer shaderFogColor = new MappedBuffer(4 * 4);
+
+    public static MappedBuffer screenSize = new MappedBuffer(2 * 4);
+
+    public static float alphaCutout = 0.0f;
+
+    private static boolean depthBiasEnabled = false;
+    private static float depthBiasConstant = 0.0f;
+    private static float depthBiasSlope = 0.0f;
+
+    public static void initRenderer() {
+        Vulkan.initVulkan(window);
+        dev.elemore.vulkrow.gpu.depth.DepthPhase.onToggle = VRenderSystem::onDepthPhase; // (the pack runtime installs the pack probe itself)
+        // Upstream VulkanMod e55e432 (1.21.2 port, VRenderSystem hunk; upstream writes 1,1,1,1): start ColorModulator
+        // from vanilla's RenderSystem.shaderColor (1,1,1,1 by default) instead of the zeroed buffer, so a draw before
+        // the first setShaderColor call is not black / fully transparent.
+        float[] c = com.mojang.blaze3d.systems.RenderSystem.getShaderColor();
+        setShaderColor(c[0], c[1], c[2], c[3]);
+    }
+
+    public static MappedBuffer getScreenSize() {
+        updateScreenSize();
+        return screenSize;
+    }
+
+    public static void updateScreenSize() {
+        Window window = Minecraft.getInstance().getWindow();
+
+        screenSize.putFloat(0, (float) window.getWidth());
+        screenSize.putFloat(4, (float) window.getHeight());
+    }
+
+    public static void setWindow(long window) {
+        VRenderSystem.window = window;
+    }
+
+    public static ByteBuffer getModelOffset() {
+        return modelOffset.buffer;
+    }
+
+    public static int maxSupportedTextureSize() {
+        return DeviceManager.deviceProperties.limits().maxImageDimension2D();
+    }
+
+    public static void applyMVP(Matrix4f MV, Matrix4f P) {
+        applyModelViewMatrix(MV);
+        applyProjectionMatrix(P);
+        calculateMVP();
+    }
+
+    public static void applyModelViewMatrix(Matrix4f mat) {
+        mat.get(modelViewMatrix.buffer.asFloatBuffer());
+    }
+
+    public static void applyProjectionMatrix(Matrix4f mat) {
+        // Vulkrow: the GPU copy gets the upscaler jitter in the world phase (perspective matrices only); the Java
+        // side (RenderSystem.getProjectionMatrix, Fabric event matrices, culling) keeps the unjittered matrix.
+        org.joml.Matrix4fc m = dev.elemore.vulkrow.temporal.TemporalFrame.JITTER_ON
+                ? dev.elemore.vulkrow.temporal.TemporalFrame.gpuProjection(mat) : mat;
+        m.get(projectionMatrix.buffer.asFloatBuffer());
+    }
+
+    /** scratch matrices (render thread): this ran per draw and allocated 2 matrices + 2 buffer views each time. */
+    private static final org.joml.Matrix4f MVP_MV = new org.joml.Matrix4f(), MVP_P = new org.joml.Matrix4f();
+
+    /** scratch for the reversed projection (render thread) */
+    private static final float[] REV_SRC = new float[16], REV_DST = new float[16];
+
+    public static void calculateMVP() {
+        org.joml.Matrix4f MV = MVP_MV.set(modelViewMatrix.buffer);
+        org.joml.Matrix4f P = MVP_P.set(projectionMatrix.buffer);
+        if (dev.elemore.vulkrow.gpu.depth.DepthPhase.reversed) reverseDepthRow(P);
+
+        P.mul(MV).get(MVP.buffer);
+    }
+
+    /**
+     * the GPU MVP's depth row in the reversed world phase. Perspective: the exact reversed infinite projection
+     * (DepthMath.reversedInfinite: z_clip = n, full D32F precision). Orthographic: row 2 := row 3 - row 2 (z' = w - z, exact
+     * for w = 1). ProjMat / ModelViewMat uniforms and every CPU matrix stay standard (shaders without MVP get the clip epilogue).
+     */
+    static void reverseDepthRow(org.joml.Matrix4f P) {
+        P.get(REV_SRC);
+        if (REV_SRC[11] != 0f) {
+            dev.elemore.vulkrow.gpu.depth.DepthMath.reversedInfinite(REV_SRC, REV_DST);
+        } else {
+            System.arraycopy(REV_SRC, 0, REV_DST, 0, 16);
+            for (int c = 0; c < 4; c++) REV_DST[c * 4 + 2] = REV_SRC[c * 4 + 3] - REV_SRC[c * 4 + 2];
+        }
+        P.set(REV_DST);
+    }
+
+    /** DepthPhase toggled: the GPU MVP and an active depth bias follow the new convention */
+    public static void onDepthPhase() {
+        calculateMVP();
+        if (depthBiasEnabled) Renderer.setDepthBias(depthBiasConstant, depthBiasSlope);
+    }
+
+    public static void setTextureMatrix(Matrix4f mat) {
+        mat.get(TextureMatrix.buffer.asFloatBuffer());
+    }
+
+    public static MappedBuffer getTextureMatrix() {
+        return TextureMatrix;
+    }
+
+    public static MappedBuffer getModelViewMatrix() {
+        return modelViewMatrix;
+    }
+
+    public static MappedBuffer getProjectionMatrix() {
+        return projectionMatrix;
+    }
+
+    public static MappedBuffer getMVP() {
+        return MVP;
+    }
+
+    public static void setModelOffset(float x, float y, float z) {
+        long ptr = modelOffset.ptr;
+        VUtil.UNSAFE.putFloat(ptr, x);
+        VUtil.UNSAFE.putFloat(ptr + 4, y);
+        VUtil.UNSAFE.putFloat(ptr + 8, z);
+    }
+
+    public static void setShaderColor(float f1, float f2, float f3, float f4) {
+        ColorUtil.setRGBA_Buffer(shaderColor, f1, f2, f3, f4);
+    }
+
+    public static void setShaderFogColor(float f1, float f2, float f3, float f4) {
+        ColorUtil.setRGBA_Buffer(shaderFogColor, f1, f2, f3, f4);
+    }
+
+    public static MappedBuffer getShaderColor() {
+        return shaderColor;
+    }
+
+    public static MappedBuffer getShaderFogColor() {
+        return shaderFogColor;
+    }
+
+    public static void setClearColor(float f1, float f2, float f3, float f4) {
+        ColorUtil.setRGBA_Buffer(clearColor, f1, f2, f3, f4);
+    }
+
+    public static void clear(int mask) {
+        Renderer.clearAttachments(mask);
+    }
+
+    public static void clearDepth(double depth) {
+        clearDepthValue = (float) depth;
+    }
+
+    // Pipeline state
+
+    public static void disableDepthTest() {
+        depthTest = false;
+    }
+
+    public static void depthMask(boolean b) {
+        depthMask = b;
+    }
+
+    public static void setPrimitiveTopologyGL(final int mode) {
+        VRenderSystem.topology = switch (mode) {
+            case GL11.GL_LINES, GL11.GL_LINE_STRIP  -> VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+            case GL11.GL_TRIANGLE_FAN, GL11.GL_TRIANGLES, GL11.GL_TRIANGLE_STRIP -> VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            default -> throw new RuntimeException(String.format("Unknown GL primitive topology: %s", mode));
+        };
+    }
+
+    public static void setPolygonModeGL(final int mode) {
+        VRenderSystem.polygonMode = switch (mode) {
+            case GL11.GL_POINT -> VK_POLYGON_MODE_POINT;
+            case GL11.GL_LINE -> VK_POLYGON_MODE_LINE;
+            case GL11.GL_FILL -> VK_POLYGON_MODE_FILL;
+            default -> throw new RuntimeException(String.format("Unknown GL polygon mode: %s", mode));
+        };
+    }
+
+    public static void setLineWidth(final float width) {
+        if (canSetLineWidth) {
+            Renderer.setLineWidth(width);
+        }
+    }
+
+    public static void colorMask(boolean b, boolean b1, boolean b2, boolean b3) {
+        colorMask = PipelineState.ColorMask.getColorMask(b, b1, b2, b3);
+    }
+
+    public static int getColorMask() {
+        return colorMask;
+    }
+
+    public static void enableDepthTest() {
+        depthTest = true;
+    }
+
+    public static void enableCull() {
+        cull = true;
+    }
+
+    public static void disableCull() {
+        cull = false;
+    }
+
+    public static void depthFunc(int depthFun) {
+        VRenderSystem.depthFun = depthFun;
+    }
+
+    public static void enableBlend() {
+        PipelineState.blendInfo.enabled = true;
+    }
+
+    public static void disableBlend() {
+        PipelineState.blendInfo.enabled = false;
+    }
+
+    public static void blendFunc(int srcFactor, int dstFactor) {
+        PipelineState.blendInfo.setBlendFunction(srcFactor, dstFactor);
+    }
+
+    public static void blendFuncSeparate(int srcFactorRGB, int dstFactorRGB, int srcFactorAlpha, int dstFactorAlpha) {
+        PipelineState.blendInfo.setBlendFuncSeparate(srcFactorRGB, dstFactorRGB, srcFactorAlpha, dstFactorAlpha);
+    }
+
+    public static void blendOp(int op) {
+        PipelineState.blendInfo.setBlendOp(op);
+    }
+
+    public static void enableColorLogicOp() {
+        logicOp = true;
+    }
+
+    public static void disableColorLogicOp() {
+        logicOp = false;
+    }
+
+    public static void logicOp(int glLogicOp) {
+        logicOpFun = glLogicOp;
+    }
+
+    public static void polygonOffset(float slope, float biasConstant) {
+        if (depthBiasConstant != biasConstant || depthBiasSlope != slope) {
+            depthBiasConstant = biasConstant;
+            depthBiasSlope = slope;
+
+            Renderer.setDepthBias(depthBiasConstant, depthBiasSlope);
+        }
+    }
+
+    /** the GL polygon offset as set (units), 0 while disabled; substituted pack draws keep it (standard Z) */
+    public static float polygonOffsetConstant() {
+        return depthBiasEnabled ? depthBiasConstant : 0f;
+    }
+
+    /** the GL polygon offset factor (slope), 0 while disabled */
+    public static float polygonOffsetSlope() {
+        return depthBiasEnabled ? depthBiasSlope : 0f;
+    }
+
+    public static void enablePolygonOffset() {
+        if (!depthBiasEnabled) {
+            Renderer.setDepthBias(depthBiasConstant, depthBiasSlope);
+            depthBiasEnabled = true;
+        }
+    }
+
+    public static void disablePolygonOffset() {
+        if (depthBiasEnabled) {
+            Renderer.setDepthBias(0.0F, 0.0F);
+            depthBiasEnabled = false;
+        }
+    }
+
+}

@@ -1,0 +1,8 @@
+# Line endings: the repository stores LF; binaries are never converted or diffed as text.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.jar binary
+*.spv binary
+*.zip binary

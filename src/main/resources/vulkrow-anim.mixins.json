@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.elemore.vulkrow.mixin.anim",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "BellRendererAnimM",
+    "ChestLidControllerAnimM",
+    "ClientLevelAnimM",
+    "LecternRendererAnimM",
+    "ShulkerBoxRendererAnimM"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

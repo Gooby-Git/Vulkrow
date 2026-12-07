@@ -1,0 +1,125 @@
+#version 450
+// ssr.trace, half render res, water texels only (every other texel exits at once). Per texel (the top-left
+// render pixel of its 2 x 2): the water surface from the depth after the translucent layer, the wave normal, the reflected ray,
+// then a screen-space march with the ssr.hiz levels: at level k the ray skips the 2^k-pixel square it is in when it is nearer
+// than everything there (and climbs a level), else it descends; at level 0 a hit is the ray behind the opaque surface by less
+// than the thickness (which grows with the ray's depth slope). Hit = last frame's lit world (world.hdr@prev) where the hit
+// point lands in last frame's picture (prevViewProj); miss or no history = the sky (octa map) where the surface sees the sky,
+// the coloured light volume's light where it does not (caves). Bounded loop: 64 literal, L.water2.w below that.
+// Inputs: navW[0] depth after opaque, navW[1] depth after translucent, navW[2] ssr.hiz, navW[3] world.hdr@prev, navW[4] sky
+// octa; navWU[0] translucent word, navWU[1] G-buffer w0, navWU[2] w1; navWB[0..1] light volume, navWB[2] water set.
+// Out navWOutF16[0] ssr.refl: rgb reflected light (scene-referred H), a 1 on water texels. Optional copy navWOutF16[1] (spec 0).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int COPY = 0;
+#include "light_common.glsl"
+#include "water_light.glsl"
+
+float sceneW(ivec2 q) {
+    if (((texelFetch(navWU[1], q, 0).r >> 24) & GB_VALID) == 0u) return 60000.0;
+    return (L.viewProj * vec4(worldAt(vec2(q), texelFetch(navW[0], q, 0).r), 1.0)).w;
+}
+
+float hizW(ivec2 q, int level) {
+    vec4 t = texelFetch(navW[2], min(q >> 1, ivec2(L.size.zw) - 1), 0);
+    return level == 1 ? t.r : level == 2 ? t.g : level == 3 ? t.b : t.a;
+}
+
+void store(ivec2 h, vec4 v) {
+    imageStore(navWOutF16[0], h, v);
+    if (COPY != 0) imageStore(navWOutF16[1], h, v);
+}
+
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy);
+    if (h.x >= int(L.size.z) || h.y >= int(L.size.w)) return;
+    ivec2 p = min(h * 2, ivec2(L.size.xy) - 1);
+    uint tw = texelFetch(navWU[0], p, 0).r;
+    if (!isWater(tw)) {
+        store(h, vec4(0.0));
+        return;
+    }
+    vec3 pw = worldAt(vec2(p), texelFetch(navW[1], p, 0).r);
+    uint w0 = texelFetch(navWU[1], p, 0).r;
+    bool floorValid = ((w0 >> 24) & GB_VALID) != 0u;
+    vec3 pf = floorValid ? worldAt(vec2(p), texelFetch(navW[0], p, 0).r) : vec3(0.0);
+    if (floorValid && dot(pf, pf) < dot(pw, pw) * 0.9999) { // opaque in front of the recorded water surface: not water here
+        store(h, vec4(0.0));
+        return;
+    }
+    vec3 g = unoct8(tw & 0xFFFFu), n = waterNormal(pw, g), v = normalize(pw);
+    vec3 r = reflect(v, n);
+    if (g.y > 0.9) r = normalize(vec3(r.x, max(r.y, 0.02), r.z)); // waves never send an up-facing surface's ray down
+    // how much sky the surface sees: the floor's sky light raised by the water depth above it (no floor: open water)
+    float skyS = 1.0;
+    if (floorValid) {
+        skyS = clamp(float(texelFetch(navWU[2], p, 0).r >> 24) / 255.0 + max(pw.y - pf.y, 0.0) / 15.0, 0.0, 1.0);
+    }
+    float boost;
+    vec4 vol = volumeAt(pw + vec3(0.0, 0.5, 0.0), boost);
+    vec3 probe = vol.a > 0.0 ? curveAt(clamp(vol.a * 15.0 + boost, 0.0, 15.0)) * L.blockE.w * blockTint(0.0, vol) : vec3(0.0);
+    vec3 miss = mix(probe + L.skyE.rgb * 0.02, skyH(navW[4], r), smoothstep(0.2, 0.8, skyS));
+
+    // ---- the march (screen pixels, perspective-correct 1 / w)
+    vec3 o = pw + g * 0.02;
+    float len = L.water2.y;
+    vec4 c0 = L.viewProj * vec4(o, 1.0), c1 = L.viewProj * vec4(o + r * len, 1.0);
+    if (c1.w < 0.05) { // the ray leaves through the near plane: stop it there
+        float t = (0.05 - c0.w) / (c1.w - c0.w);
+        c1 = mix(c0, c1, t);
+    }
+    vec2 s0 = (c0.xy / c0.w * 0.5 + 0.5) * L.size.xy, s1 = (c1.xy / c1.w * 0.5 + 0.5) * L.size.xy;
+    float k0 = 1.0 / c0.w, k1 = 1.0 / c1.w;
+    vec2 d = s1 - s0;
+    float pix = max(abs(d.x), abs(d.y));
+    vec3 hit = miss;
+    float conf = 0.0;
+    if (pix >= 1.0) {
+        // the screen-space segment inside the picture
+        float tEnd = 1.0;
+        for (int a = 0; a < 2; a++) {
+            if (d[a] > 0.0) tEnd = min(tEnd, (L.size[a] - 0.001 - s0[a]) / d[a]);
+            else if (d[a] < 0.0) tEnd = min(tEnd, (0.001 - s0[a]) / d[a]);
+        }
+        float t = 1.0 / pix, dwPix = abs(1.0 / k1 - 1.0 / k0) / pix;
+        int level = 1, steps = clamp(int(L.water2.w), 1, 64);
+        for (int i = 0; i < 64; i++) {
+            if (i >= steps || t > tEnd) break;
+            vec2 s = s0 + d * t;
+            ivec2 q = ivec2(s);
+            float rayW = 1.0 / mix(k0, k1, t);
+            if (level > 0) {
+                float bs = float(1 << level);
+                vec2 bnd = (floor(s / bs) + step(vec2(0.0), d)) * bs;
+                vec2 ta = vec2(d.x != 0.0 ? (bnd.x - s0.x) / d.x : 1e9, d.y != 0.0 ? (bnd.y - s0.y) / d.y : 1e9);
+                float tExit = min(ta.x, ta.y) + 0.01 / pix;
+                // skip only when the whole segment inside the square is nearer than its nearest surface (the ray's FARTHER end)
+                float wFar = max(rayW, 1.0 / mix(k0, k1, min(tExit, tEnd)));
+                if (wFar < hizW(q, level)) {
+                    t = tExit;
+                    level = min(level + 1, 4);
+                } else level--;
+                continue;
+            }
+            float sw = sceneW(q);
+            float thick = L.water2.z + 2.0 * abs(1.0 / mix(k0, k1, t + 1.0 / pix) - rayW); // this step's own depth change
+            if (rayW > sw && rayW - sw < thick) {
+                vec3 qp = worldAt(vec2(q), texelFetch(navW[0], q, 0).r);
+                vec4 pc = L.prevViewProj * vec4(qp, 1.0);
+                vec2 uv = pc.xy / pc.w * 0.5 + 0.5;
+                if (pc.w > 0.0 && uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0 && L.frame.y > 0.5) {
+                    vec4 prev = texelFetch(navW[3], ivec2(uv * L.size.xy), 0);
+                    if (prev.a > 0.0) {
+                        vec2 e = min(uv, 1.0 - uv) * 10.0; // fade over the outer 10 % of the picture
+                        float u = t * k1 / mix(k0, k1, t); // world fraction of the ray (t is the screen fraction: perspective)
+                        conf = clamp(min(e.x, e.y), 0.0, 1.0) * (1.0 - smoothstep(0.7, 1.0, u));
+                        hit = prev.rgb;
+                    }
+                }
+                break;
+            }
+            t += 1.0 / pix;
+            if (rayW < sw) level = 1; // in front again: climb back up
+        }
+    }
+    store(h, vec4(mix(miss, hit, conf), 1.0));
+}

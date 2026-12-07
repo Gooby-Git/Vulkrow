@@ -1,0 +1,73 @@
+#version 450
+// gi.trace, screen-space one-bounce diffuse GI at half res (one full-res sub-pixel per frame, rotating
+// through the 2 x 2 block). Two cosine-weighted rays per texel march the depth (10 steps, quadratic spacing, thickness
+// giP.w + 5 % of the distance); a hit takes LAST frame's scene-referred radiance at the hit surface (world.hdr@prev via
+// prevViewProj; multi-bounce builds up over frames), a miss takes the coloured light volume's energy at the ray's end
+// times a bounce albedo (off-screen and around-the-corner light still tints the surface). Output rgb = mean radiance
+// (cosine sampling: E / pi, so light.resolve multiplies by albedo only), a = hit fraction.
+// Inputs: navW[0] depth, navW[1] world.hdr@prev, navWU[0] G-buffer w0; navWB[0..1] light volume. Out navWOutF16[0].
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "light_common.glsl"
+
+const int RAYS = 2, STEPS = 10;
+
+uint hash(uint x) { // own integer mix (xorshift-multiply rounds)
+    x ^= x >> 17; x *= 0xED5AD4BBu; x ^= x >> 11; x *= 0xAC4C1B51u; x ^= x >> 15; x *= 0x31848BABu; x ^= x >> 14;
+    return x;
+}
+float rnd(inout uint s) { s = hash(s + 0x9E3779B9u); return float(s >> 8) * (1.0 / 16777216.0); }
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(L.size.z) || q.y >= int(L.size.w)) return;
+    uint frame = uint(L.frame.x);
+    ivec2 p = min(q * 2 + ivec2(frame & 1u, (frame >> 1) & 1u), ivec2(L.size.xy) - 1);
+    uint w0 = texelFetch(navWU[0], p, 0).r;
+    if (((w0 >> 24) & GB_VALID) == 0u) { imageStore(navWOutF16[0], q, vec4(0.0)); return; }
+    vec3 pos = worldAt(vec2(p), texelFetch(navW[0], p, 0).r);
+    vec3 n = unoct12(w0 & 0xFFFFFFu);
+    vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(n, t);
+    uint seed = hash(uint(q.x) * 73856093u ^ uint(q.y) * 19349663u ^ frame * 83492791u);
+    vec3 acc = vec3(0.0);
+    float hits = 0.0;
+    vec3 o = pos + n * 0.05;
+    for (int i = 0; i < RAYS; i++) {
+        float u1 = rnd(seed), u2 = rnd(seed), j = rnd(seed);
+        float r = sqrt(u1), phi = 6.2831853 * u2;
+        vec3 dir = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(1.0 - u1, 0.0)));
+        bool done = false;
+        for (int s = 1; s <= STEPS && !done; s++) {
+            float k = (float(s) - j) / float(STEPS);
+            vec3 x = o + dir * (L.giP.x * k * k);
+            vec4 c = L.viewProj * vec4(x, 1.0);
+            if (c.w <= 1e-4) break;
+            vec3 ndc = c.xyz / c.w;
+            if (any(greaterThan(abs(ndc.xy), vec2(1.0)))) break; // off screen: the miss fallback
+            ivec2 ip = min(ivec2((ndc.xy * 0.5 + 0.5) * L.size.xy), ivec2(L.size.xy) - 1);
+            float sd = texelFetch(navW[0], ip, 0).r;
+            if (sd == L.frame.z) continue; // sky (the world convention's clear value)
+            vec3 sp = worldAt(vec2(ip), sd);
+            float behind = length(x) - length(sp);
+            if (behind > 0.0 && behind < L.giP.w + 0.05 * length(x)) {
+                done = true;
+                vec4 pc = L.prevViewProj * vec4(sp, 1.0);
+                if (pc.w > 1e-4) {
+                    vec2 uv = pc.xy / pc.w * 0.5 + 0.5;
+                    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+                        vec4 h = texelFetch(navW[1], min(ivec2(uv * L.size.xy), ivec2(L.size.xy) - 1), 0);
+                        // last frame's light already holds GI x strength: keep the bounce loop gain below 1 at any strength
+                        acc += h.a > 0.0 ? max(h.rgb, vec3(0.0)) * min(1.0, 0.9 / max(L.look.y, 1e-3)) : vec3(0.0);
+                    }
+                }
+                hits += 1.0;
+            }
+        }
+        if (!done) {
+            float bo;
+            vec4 v = volumeAt(o + dir * L.giP.x, bo);
+            if (v.a > 0.0) acc += curveAt(clamp(v.a * 15.0 + bo, 0.0, 15.0)) * L.blockE.w * blockTint(0.0, v) * L.giP.y;
+        }
+    }
+    imageStore(navWOutF16[0], q, vec4(min(acc / float(RAYS), vec3(60000.0)), hits / float(RAYS)));
+}

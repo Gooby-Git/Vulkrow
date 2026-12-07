@@ -1,0 +1,38 @@
+#version 450
+// , render graph "exposure.hist": a 256-bin log2 luminance histogram of the scene-referred picture
+// (the display-referred scene decoded here exactly as post.toneGrade's OUT_HDR does, rounded through FP16 like
+// post.graded was, but BEFORE the bloom: the meter never sees the bloom / glow), one sample per 4 x 4 block (pixel 4 s + 1), one workgroup per 128 x 128 tile. Each tile's bins are
+// written as fractions count / 1024 (exact in FP16) to row `tile` of a 64-texel-wide RGBA16F image (bin 4 t + c in texel t,
+// channel c). No buffers, no atomics outside shared memory, no readback. CPU twin: nav.post.ToneModel.bin.
+#include "nav_bind.glsl"
+#include "exposure_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(push_constant) uniform P {
+    uvec4 idx;   // sampled 0: scene (display-referred); storage 0: tiles
+    ivec4 size;  // xy: scene size, z: tiles across
+} pc;
+
+shared uint bins[EX_BINS];
+
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    bins[t] = 0u;
+    barrier();
+    ivec2 tile = ivec2(gl_WorkGroupID.xy);
+    for (int k = 0; k < 4; k++) {
+        ivec2 s = ivec2(gl_LocalInvocationID.xy) * 2 + ivec2(k & 1, k >> 1);
+        ivec2 p = tile * EX_TILE_PX + s * EX_STRIDE + 1;
+        if (p.x < pc.size.x && p.y < pc.size.y) {
+            vec3 d = -log(1.0 - min(pow(clamp(texelFetch(NAV_TEX(0), p, 0).rgb, 0.0, 1.0), vec3(2.2)), vec3(1.0 - 1.0 / 512.0)));
+            vec3 c = vec3(unpackHalf2x16(packHalf2x16(d.rg)), unpackHalf2x16(packHalf2x16(vec2(d.b, 0.0))).x);
+            atomicAdd(bins[exBin(exLuma(max(c, vec3(0.0))))], 1u);
+        }
+    }
+    barrier();
+    if (t < 64u) {
+        int row = tile.y * pc.size.z + tile.x;
+        vec4 v = vec4(bins[4u * t], bins[4u * t + 1u], bins[4u * t + 2u], bins[4u * t + 3u]) / EX_TILE_SAMPLES;
+        imageStore(NAV_OUT_F16(0), ivec2(int(t), row), v);
+    }
+}

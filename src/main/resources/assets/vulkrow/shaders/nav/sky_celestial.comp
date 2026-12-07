@@ -1,0 +1,29 @@
+#version 450
+// render graph "sky.celestial": vanilla's sun texture and this night's moon-phase cell (moon_phases: 4 x 2 cells),
+// resampled nearest into one atlas (left cell sun, right cell moon), so the compose pass needs two inputs only. Navidson's
+// SUN_MOON_STYLE 1 draws these vanilla textures (resource packs included), so the atlas follows whatever the pack ships.
+#include "nav_bind.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // sampled 0: sun texture, sampled 1: moon phases; storage 0: atlas (2S x S, RGBA8)
+    ivec4 info;   // x cell size S, y moon phase 0..7
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int s = pc.info.x;
+    if (p.x >= 2 * s || p.y >= s) return;
+    vec4 c;
+    if (p.x < s) {
+        ivec2 ts = textureSize(NAV_TEX(0), 0);
+        c = texelFetch(NAV_TEX(0), min(p * ts / s, ts - 1), 0);
+    } else {
+        ivec2 ts = textureSize(NAV_TEX(1), 0);
+        ivec2 cell = ts / ivec2(4, 2);
+        int ph = pc.info.y & 7;
+        ivec2 o = ivec2(ph % 4, ph / 4) * cell;
+        c = texelFetch(NAV_TEX(1), o + min((p - ivec2(s, 0)) * cell / s, cell - 1), 0);
+    }
+    imageStore(NAV_OUT_U8(0), p, c);
+}

@@ -1,0 +1,38 @@
+#version 450
+// atmos.up, render res. Joint bilateral 3 x 3 upsample of atmos.march's half-res (L, T): half texel q
+// was shaded at render pixel 2q, so its spatial weight is a tent over the render-pixel offset, (1 - |dx| / 3)(1 - |dy| / 3)
+// (centred for odd and even pixels alike); depth weight exp(-4 rel^2) with rel = |view distance - texel's| / (0.1 + 0.03
+// distance) as shadow.up (the sky counts as 1e5 blocks: sky and terrain never mix); no usable neighbour -> the nearest-
+// distance texel. The mean is clamped to the range of the texels that carry weight (a no-op in exact arithmetic; a driver's
+// reciprocal division can land one ulp below 1, which an FP16 store may truncate): where every neighbour is (0, 1) the result
+// is exactly (0, 1), so a fog-free frame leaves the scene bit-exact. Inputs: navW[0] depth, navW[1] atmos.half -> navWOutF16[0]. CPU twin AtmosMarchModel.up.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "atmos_common.glsl"
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(A.size.x) || p.y >= int(A.size.y)) return;
+    float zf = atmosDist(p);
+    ivec2 hc = p / 2, hm = ivec2(A.size.zw) - 1, pm = ivec2(A.size.xy) - 1;
+    float tol = 0.1 + 0.03 * zf, best = 1e30, wsum = 0.0;
+    vec4 acc = vec4(0.0), nearest = vec4(0.0, 0.0, 0.0, 1.0), lo = vec4(1e30), hi = vec4(-1e30);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 q = clamp(hc + ivec2(dx, dy), ivec2(0), hm);
+            vec4 t = texelFetch(navW[1], q, 0);
+            float rel = abs(zf - atmosDist(min(q * 2, pm))) / tol;
+            if (rel < best) {
+                best = rel;
+                nearest = t;
+            }
+            vec2 e = abs(vec2(p - q * 2));
+            float w = max(0.0, 1.0 - e.x / 3.0) * max(0.0, 1.0 - e.y / 3.0) * exp(-4.0 * rel * rel);
+            if (w > 0.0) {
+                lo = min(lo, t);
+                hi = max(hi, t);
+            }
+            acc += w * t;
+            wsum += w;
+        }
+    imageStore(navWOutF16[0], p, wsum > 1e-3 ? clamp(acc / wsum, lo, hi) : nearest);
+}

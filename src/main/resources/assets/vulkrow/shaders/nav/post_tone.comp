@@ -1,0 +1,97 @@
+#version 450
+// , render graph "post.tone": scene-referred light (post.graded with OUT_HDR: decoded scene + bloom) ->
+// exposure -> tone map -> Navidson's elemental grade -> RGBA8 (TPDF dither).
+//   AGX   own formulation of the AgX method (inset toward achromatic, log2 encoding round 0.18 over [-9, +5] EV, a
+//         monotonic power sigmoid through (grey, 0.46) with slope 2.2, outset = inverse of an 80 % inset); off = the classic
+//         display shoulder 1 - exp(-x) (with exposure 0 EV this is exactly the old chain's picture).
+//   AUTO  exposure from the 1 x 1 exposure image (exposure.adapt), else pc.params.x EV.
+//   GRADE NvElementGrade on the display values (as post.toneGrade did).
+// Debug views (pc.params.y, -Dvulkrow.nav.view; dynamically uniform, free when 0): 1 EV false colour of the exposed luminance
+// against middle grey (ToneModel.falseColour), 2 clipping (any channel >= 0.98 magenta, all <= 0.02 blue), 3 exposure meter
+// (bar in the bottom-left: -2..+3 EV, green = current, white = target).
+// CPU twin: nav.post.ToneModel.agx / classic / falseColour.
+#include "nav_bind.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const bool AGX = true;
+layout(constant_id = 1) const bool AUTO = true;
+layout(constant_id = 2) const bool GRADE = false;
+
+layout(push_constant) uniform P {
+    uvec4 idx;    // sampled 0: graded (H), 1: exposure; storage 0: out (RGBA8)
+    vec4 g0;      // grade: element weights
+    vec4 g1;      // grade: x exposure, y saturation, z amount, w strength
+    vec4 params;  // x fixed exposure EV (AUTO off), y debug view (0 off, 1 EV false colour, 2 clipping, 3 exposure meter)
+    ivec4 size;   // output width, height
+} pc;
+
+vec4 g[3];
+#include "rt/post.comp#functions"
+
+uint navHash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+vec3 navTpdf8(ivec2 p) {
+    uint h = navHash(uint(p.x) * 1973u + uint(p.y) * 9277u + 26699u);
+    vec3 a = vec3(uvec3(h, h >> 8, h >> 16) & 255u) / 255.0;
+    uint q = navHash(h ^ 0x9e3779b9u);
+    vec3 b = vec3(uvec3(q, q >> 8, q >> 16) & 255u) / 255.0;
+    return (a + b - 1.0) * (0.4 / 255.0);
+}
+
+const mat3 AGX_IN = mat3(0.858268000, 0.025512000, 0.025512000, 0.128736000, 0.965824000, 0.085824000, 0.012996000, 0.008664000, 0.888664000);
+const mat3 AGX_OUT = mat3(1.130899298, -0.023562095, -0.023562095, -0.118896594, 1.031139024, -0.075055667, -0.012002704, -0.007576928, 1.098617762);
+const float AGX_EV_MIN = -9.0, AGX_EV_MAX = 5.0, Y0 = 0.48, M = 2.4, P_TOE = 2.0, P_SH = 2.0;
+const float X0 = -AGX_EV_MIN / (AGX_EV_MAX - AGX_EV_MIN);
+
+vec3 hcurve(vec3 t, float p) {
+    return t / pow(1.0 + pow(t, vec3(p)), vec3(1.0 / p));
+}
+vec3 sigRaw(vec3 x) {
+    vec3 up = Y0 + (1.0 - Y0) * hcurve(M * max(x - X0, 0.0) / (1.0 - Y0), P_SH);
+    vec3 dn = Y0 - Y0 * hcurve(M * max(X0 - x, 0.0) / Y0, P_TOE);
+    return mix(dn, up, greaterThanEqual(x, vec3(X0)));
+}
+vec3 agx(vec3 c) {
+    vec3 i = max(AGX_IN * c, vec3(0.0));
+    vec3 x = clamp((log2(max(i, vec3(1e-10)) / 0.18) - AGX_EV_MIN) / (AGX_EV_MAX - AGX_EV_MIN), 0.0, 1.0);
+    float s0 = sigRaw(vec3(0.0)).x;
+    vec3 y = max((sigRaw(x) - s0) / (1.0 - s0), vec3(0.0)); // an ulp below 0 at black would make pow() NaN
+    vec3 o = AGX_OUT * pow(y, vec3(2.2));
+    return pow(clamp(o, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    g[0] = pc.g0;
+    g[1] = pc.g1;
+    g[2] = vec4(0.0);
+    vec4 s = texelFetch(NAV_TEX(0), p, 0);
+    float ev = AUTO ? texelFetch(NAV_TEX(1), ivec2(0), 0).x : pc.params.x;
+    vec3 h = s.rgb;
+    h = mix(h, vec3(0.0), bvec3(isnan(h.r), isnan(h.g), isnan(h.b)));
+    h = clamp(h, 0.0, 65504.0) * exp2(clamp(ev, -8.0, 8.0));
+    vec3 c = AGX ? agx(h) : pow(clamp(1.0 - exp(-h), 0.0, 1.0), vec3(1.0 / 2.2));
+    if (GRADE) c = grade(c, g[0], g[1].z, g[1].w);
+    int view = int(pc.params.y + 0.5);
+    if (view == 1) {
+        float lv = log2(max(dot(h, vec3(0.2126, 0.7152, 0.0722)), 1e-6) / 0.18);
+        int band = clamp(int(floor(lv + 0.5)) + 4, 0, 8); // -4 .. +4 EV, one band per stop
+        const vec3 BANDS[9] = vec3[9](vec3(0.1, 0.0, 0.3), vec3(0.0, 0.0, 0.8), vec3(0.0, 0.5, 1.0), vec3(0.0, 0.7, 0.3), vec3(0.5, 0.5, 0.5),
+                vec3(0.6, 0.9, 0.0), vec3(1.0, 0.9, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 0.0, 0.0));
+        c = BANDS[band];
+    } else if (view == 2) {
+        if (max(c.r, max(c.g, c.b)) >= 0.98) c = vec3(1.0, 0.0, 1.0);
+        else if (max(c.r, max(c.g, c.b)) <= 0.02) c = vec3(0.0, 0.2, 1.0);
+    } else if (view == 3 && p.x < 160 && p.y >= pc.size.y - 12) {
+        float x = float(p.x) / 160.0 * 5.0 - 2.0; // EV at this column
+        float tgt = AUTO ? texelFetch(NAV_TEX(1), ivec2(0), 0).y : pc.params.x;
+        c = vec3(0.08);
+        if (abs(x) < 0.02) c = vec3(0.5);
+        if (abs(x - tgt) < 0.04) c = vec3(1.0);
+        if (abs(x - ev) < 0.04) c = vec3(0.0, 1.0, 0.2);
+    }
+    c = mix(max(c, vec3(0.0)), vec3(0.0), bvec3(isnan(c.r), isnan(c.g), isnan(c.b)));
+    imageStore(NAV_OUT_U8(0), p, vec4(clamp(c + navTpdf8(p), 0.0, 1.0), s.a));
+}

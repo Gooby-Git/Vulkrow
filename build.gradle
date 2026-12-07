@@ -1,0 +1,163 @@
+plugins {
+	id 'fabric-loom' version '1.17.19'
+	id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+	archivesName = project.archives_base_name
+}
+
+loom {
+	accessWidenerPath = file("src/main/resources/vulkanmod.accesswidener")
+	// Loom 1.17 defaults to no Mixin annotation processor, hence no refmap; the jar needs vulkrow-refmap.json (Mojang names -> intermediary).
+	mixin {
+		useLegacyMixinAp = true
+	}
+}
+
+// Compile-only signature stubs of other mods' public API (WaterMedia) for Vulkrow's compat mixins. Never packaged.
+sourceSets {
+	compatStubs
+}
+
+dependencies {
+	compileOnly sourceSets.compatStubs.output
+	// To change the versions see the gradle.properties file
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+	// Fabric API. This is technically optional, but you probably want it anyway.
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+	ext.includeModule = { name ->
+		var module = fabricApi.module(name, project.fabric_version)
+		modImplementation(module)
+		include(module)
+	}
+
+	includeModule("fabric-api-base")
+	includeModule("fabric-resource-loader-v0")
+	includeModule("fabric-rendering-v1")
+	includeModule("fabric-renderer-api-v1")
+	includeModule("fabric-rendering-fluids-v1")
+	includeModule("fabric-rendering-data-attachment-v1")
+	includeModule("fabric-block-view-api-v2")
+}
+
+project.ext.lwjglVersion = "3.3.3"
+project.ext.jomlVersion = "1.10.4"
+project.ext.winNatives = "natives-windows"
+project.ext.linuxNatives = "natives-linux"
+
+dependencies {
+	include(implementation("org.lwjgl:lwjgl-vulkan:$lwjglVersion"))
+
+	ext.includeNatives = { name ->
+		include(implementation("$name:$lwjglVersion"))
+		include(runtimeOnly("$name:$lwjglVersion:$winNatives"))
+		include(runtimeOnly("$name:$lwjglVersion:$linuxNatives"))
+	}
+
+	includeNatives("org.lwjgl:lwjgl-vma")
+	includeNatives("org.lwjgl:lwjgl-shaderc")
+
+	// The shader pack loader preprocesses shaders.properties and the id-map files with jcpp (Apache-2.0), bundled like Iris
+	// does, without its transitive deps (findbugs annotations LGPL-2.1, jopt/ant/semver CLI-only; slf4j comes with Minecraft).
+	include(implementation("org.anarres:jcpp:1.4.14") { transitive = false })
+
+	// No macOS natives (macOS is not supported), so MoltenVK and the macOS shaderc/VMA builds are not bundled
+}
+
+// The No-RT graph shaders (assets/vulkrow/shaders/nav) baked to SPIR-V at build time, one module per shader
+// and binding backend + the SHA-256 of its expanded source, with the same shaderc the game uses (no external tool); the jar
+// carries them under assets/vulkrow/shaders/nav/spv and NavShaders compiles at run time only when a hash does not match.
+def navSpvDir = layout.buildDirectory.dir('generated/navspv')
+tasks.register('navShaderBake', JavaExec) {
+	group = 'build'
+	description = 'Bake the No-RT graph shaders to SPIR-V (dev.elemore.vulkrow.frame.vk.NavShaders)'
+	dependsOn 'compileJava'
+	classpath = files(sourceSets.main.java.classesDirectory, 'src/main/resources') + configurations.runtimeClasspath
+	mainClass = 'dev.elemore.vulkrow.frame.vk.NavShaders'
+	def out = navSpvDir.get().dir('assets/vulkrow/shaders/nav/spv').asFile
+	args out.absolutePath
+	inputs.dir('src/main/resources/assets/vulkrow/shaders/nav')
+	inputs.dir('src/main/resources/vulkrow/rt')
+	inputs.files(sourceSets.main.java.classesDirectory)
+	outputs.dir(navSpvDir)
+	doFirst { delete navSpvDir }
+}
+
+processResources {
+	inputs.property "version", project.version
+	inputs.property "repoUrl", project.mod_repo_url
+	dependsOn 'navShaderBake'
+	from(navSpvDir)
+
+	filesMatching("fabric.mod.json") {
+		expand "version": project.version, "repo_url": project.mod_repo_url
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	// Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
+	// if it is present.
+	// If you remove this line, sources will not be generated.
+	withSourcesJar()
+
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+// A jar hash identifies a commit. No file timestamps, fixed entry order, for every archive task
+// (jar, sourcesJar, and Loom's remapJar / remapSourcesJar which copy those settings from the source archive).
+tasks.withType(AbstractArchiveTask).configureEach {
+	preserveFileTimestamps = false
+	reproducibleFileOrder = true
+}
+
+// Prebuilt natives (vulkrow-native/build-fsr.sh, build-lod.sh) go into the jar under natives/<os>-<arch>/ when they exist; the Gradle
+// build never needs the native toolchain, and without them the FSR feature reports "unavailable".
+def vulkrowNatives = file('vulkrow-native/natives')
+jar {
+	if (vulkrowNatives.exists()) from(vulkrowNatives) { into 'natives' }
+	from("THIRD_PARTY.md") { into 'META-INF/vulkrow' }
+	// Vulkrow is LGPL-3.0-only: COPYING.LESSER (LGPL-3.0) and COPYING (the GPL-3.0 it builds on) at the jar root and in META-INF,
+	// third-party licence texts under licenses/, NOTICE at the root
+	from("COPYING")
+	from("COPYING.LESSER")
+	from("COPYING") { into 'META-INF'; rename { "${it}_${project.base.archivesName.get()}" } }
+	from("COPYING.LESSER") { into 'META-INF'; rename { "${it}_${project.base.archivesName.get()}" } }
+	from("NOTICE")
+	from("licenses") { into 'licenses' }
+}
+
+// configure the maven publication
+publishing {
+	publications {
+		create("mavenJava", MavenPublication) {
+			artifactId = project.archives_base_name
+			from components.java
+		}
+	}
+
+	// See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
+	repositories {
+		// Add repositories to publish to here.
+		// Notice: This block does NOT have the same function as the block in the top level.
+		// The repositories here will be used for publishing your artifact, not for
+		// retrieving dependencies.
+	}
+}
+
+// Development-only tasks (offline harnesses and test suites) live in gradle/dev.gradle when it is present.
+if (file('gradle/dev.gradle').exists()) {
+	apply from: 'gradle/dev.gradle'
+}

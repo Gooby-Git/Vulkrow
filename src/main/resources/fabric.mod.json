@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "vulkrow",
+  "version": "${version}",
+  "provides": ["iroh"],
+
+  "name": "Vulkrow",
+  "description": "A Vulkan renderer for Minecraft 1.21.1 on Fabric: GLSL shader packs on Vulkan, a built-in shader look, distant terrain (LOD), GPU-driven culling, FSR upscaling and frame generation, animated world blocks. A fork of VulkanMod.",
+  "authors": [
+    "Elemore",
+    "Collateral (VulkanMod)"
+  ],
+  "license": "LGPL-3.0-only",
+  "contact": {
+    "homepage": "${repo_url}",
+    "sources": "${repo_url}",
+    "issues": "${repo_url}/issues"
+  },
+
+  "icon": "assets/vulkanmod/vulkrow_logo.png",
+
+  "environment": "*",
+  "entrypoints": {
+    "preLaunch": [
+      "dev.elemore.vulkrow.boot.VulkrowPreLaunch"
+    ],
+    "main": [
+      "dev.elemore.vulkrow.lod.server.LodMain"
+    ],
+    "client": [
+      "net.vulkanmod.Initializer"
+    ]
+  },
+  "mixins": [
+    { "config": "vulkrow.mixins.json", "environment": "client" },
+    { "config": "vulkrow-compat.mixins.json", "environment": "client" },
+    { "config": "vulkrow-anim.mixins.json", "environment": "client" },
+    "vulkrow-lod.common.mixins.json"
+  ],
+  "accessWidener" : "vulkanmod.accesswidener",
+
+  "depends": {
+    "fabricloader": ">=0.14.14",
+    "java": ">=25",
+    "minecraft": "1.21.1"
+  },
+  "recommends": {
+    "fabric-api": "*"
+  },
+  "custom": {
+    "fabric-renderer-api-v1:contains_renderer": true
+  }
+}

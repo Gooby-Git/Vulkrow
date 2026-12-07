@@ -1,0 +1,24 @@
+# Build output
+.gradle/
+/build/
+out/
+bin/
+*.class
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Game runs
+run/
+logs/
+
+# Native build trees and fetched SDK sources
+vulkrow-native/natives/
+vulkrow-native/build-fsr/
+vulkrow-native/build-windows/
+vulkrow-native/build-lod/
+vulkrow-native/fsr/sdk-src/
+vulkrow-native/fsr/.sdk-cache/

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+// Copyright (C) 2026 the Vulkrow authors.
+#version 450
+// one level of the shared Hi-Z pyramid from the one below (same coverage rule as lane_hiz_base.comp: the last
+// texel of a row / column takes the leftovers), farthest distance kept.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 0) buffer Pyramid { float hiz[]; };
+layout(push_constant) uniform PC {
+    ivec2 srcSize;
+    ivec2 dstSize;
+    int srcBase;
+    int dstBase;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.dstSize.x || p.y >= pc.dstSize.y) return;
+    ivec2 lo = 2 * p;
+    ivec2 hi = ivec2(p.x == pc.dstSize.x - 1 ? pc.srcSize.x - 1 : min(lo.x + 1, pc.srcSize.x - 1),
+                     p.y == pc.dstSize.y - 1 ? pc.srcSize.y - 1 : min(lo.y + 1, pc.srcSize.y - 1));
+    float far = 0.0;
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++) far = max(far, hiz[pc.srcBase + y * pc.srcSize.x + x]);
+    hiz[pc.dstBase + p.y * pc.dstSize.x + p.x] = far;
+}
