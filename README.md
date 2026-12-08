@@ -6,7 +6,7 @@ and a local performance overlay.
 
 It is a fork of [VulkanMod](https://github.com/xCollateral/VulkanMod) (tag 0.5.5) and is licensed LGPL-3.0-only.
 
-**Status: pre-release (version 0.1.0).** There is no published download yet. Several features below are off by default or
+**Status: pre-release (version 0.1.0).** Several features below are off by default or
 unfinished; each section says which. See [Known limitations](#known-limitations).
 
 ## What it does
